@@ -1,0 +1,17 @@
+module components
+NexoraButton 1.0 NexoraButton.qml
+NexoraCard 1.0 NexoraCard.qml
+NexoraBadge 1.0 NexoraBadge.qml
+NexoraProgressRing 1.0 NexoraProgressRing.qml
+NexoraBarChart 1.0 NexoraBarChart.qml
+NexoraToastHost 1.0 NexoraToastHost.qml
+NexoraLoadingModal 1.0 NexoraLoadingModal.qml
+NexoraExitDialog 1.0 NexoraExitDialog.qml
+NexoraSidebar 1.0 NexoraSidebar.qml
+NexoraTopBar 1.0 NexoraTopBar.qml
+NexoraTabContent 1.0 NexoraTabContent.qml
+NexoraSplash 1.0 NexoraSplash.qml
+NexoraComboBox 1.0 NexoraComboBox.qml
+NexoraCheckBox 1.0 NexoraCheckBox.qml
+NexoraCalendarGrid 1.0 NexoraCalendarGrid.qml
+NexoraPopup 1.0 NexoraPopup.qml

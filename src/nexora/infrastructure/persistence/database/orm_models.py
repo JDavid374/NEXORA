@@ -1,0 +1,893 @@
+"""Modelos ORM SQLAlchemy 2.1 (Fases 0, 1 y 2: Nucleo academico, ingesta, historico y horarios)."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from nexora.infrastructure.persistence.database.base import Base
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+# --- Fase 0: Nucleo de usuario y metadatos ---
+
+
+class UsuarioORM(Base):
+    """Perfil local principal del usuario de NEXORA."""
+
+    __tablename__ = "usuarios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    nombre: Mapped[str] = mapped_column(String(120), nullable=False, default="Estudiante NEXORA")
+    correo: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    zona_horaria: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="America/Bogota"
+    )
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class AppMetadataORM(Base):
+    """Metadatos internos de instalacion y esquema operativo."""
+
+    __tablename__ = "app_metadata"
+
+    clave: Mapped[str] = mapped_column(String(100), primary_key=True)
+    valor: Mapped[str] = mapped_column(Text, nullable=False)
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+# --- Fase 1: Procesamiento academico PDF e historico ---
+
+
+class PeriodoAcademicoORM(Base):
+    __tablename__ = "periodos_academicos"
+    __table_args__ = (
+        UniqueConstraint("codigo", "programa", "pensum", name="uq_periodo_codigo_prog_pensum"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    codigo: Mapped[str] = mapped_column(String(32), nullable=False)
+    anio: Mapped[int] = mapped_column(Integer, nullable=False)
+    semestre: Mapped[int] = mapped_column(Integer, nullable=False)
+    programa: Mapped[str] = mapped_column(String(160), nullable=False)
+    pensum: Mapped[str] = mapped_column(String(80), nullable=False)
+    unidad_regional: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    metodologia: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    nivel: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    modalidad: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    es_objetivo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    es_historico: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    fecha_inicio: Mapped[date | None] = mapped_column(Date, nullable=True)
+    fecha_fin: Mapped[date | None] = mapped_column(Date, nullable=True)
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    grupos: Mapped[list[GrupoORM]] = relationship(
+        back_populates="periodo", cascade="all, delete-orphan"
+    )
+    importaciones: Mapped[list[RegistroImportacionORM]] = relationship(
+        back_populates="periodo", cascade="all, delete-orphan"
+    )
+
+
+class AsignaturaORM(Base):
+    __tablename__ = "asignaturas"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    codigo: Mapped[str] = mapped_column(String(24), nullable=False, unique=True)
+    nombre: Mapped[str] = mapped_column(String(200), nullable=False)
+    estado: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVO")
+    es_especial_upc: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    grupos: Mapped[list[GrupoORM]] = relationship(back_populates="asignatura")
+
+
+class DocenteORM(Base):
+    __tablename__ = "docentes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    identificacion: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    nombre_completo: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    origen_registro: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="listado_pdf"
+    )
+
+
+class UbicacionORM(Base):
+    __tablename__ = "ubicaciones"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    nombre_original: Mapped[str] = mapped_column(String(160), nullable=False)
+    nombre_canonico: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    zona_sede: Mapped[str] = mapped_column(String(48), nullable=False, default="CAMPUS_PRINCIPAL")
+    es_nref: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class GrupoORM(Base):
+    __tablename__ = "grupos"
+    __table_args__ = (
+        UniqueConstraint(
+            "periodo_id",
+            "asignatura_id",
+            "codigo_canonico",
+            name="uq_grupo_periodo_asig_codigo",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    periodo_id: Mapped[int] = mapped_column(
+        ForeignKey("periodos_academicos.id", ondelete="CASCADE"), nullable=False
+    )
+    asignatura_id: Mapped[int] = mapped_column(
+        ForeignKey("asignaturas.id", ondelete="RESTRICT"), nullable=False
+    )
+    numero_grupo: Mapped[str] = mapped_column(String(16), nullable=False)
+    etiqueta_sede: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    codigo_canonico: Mapped[str] = mapped_column(String(140), nullable=False)
+    categoria_grupo: Mapped[str] = mapped_column(String(32), nullable=False, default="CAMPUS")
+    disciplina_detectada: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    activo_en_ultima_oferta: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    es_override_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    periodo: Mapped[PeriodoAcademicoORM] = relationship(back_populates="grupos")
+    asignatura: Mapped[AsignaturaORM] = relationship(back_populates="grupos")
+    sesiones: Mapped[list[SesionClaseORM]] = relationship(
+        back_populates="grupo", cascade="all, delete-orphan"
+    )
+
+
+class SesionClaseORM(Base):
+    __tablename__ = "sesiones_clase"
+    __table_args__ = (
+        CheckConstraint("dia_semana >= 1 AND dia_semana <= 7", name="ck_sesion_dia_valido"),
+        CheckConstraint("hora_inicio_min < hora_fin_min", name="ck_sesion_horas_validas"),
+        CheckConstraint(
+            "fecha_inicio IS NULL OR fecha_fin IS NULL OR fecha_inicio <= fecha_fin",
+            name="ck_sesion_fechas_validas",
+        ),
+        Index("ix_sesiones_grupo_dia_hora", "grupo_id", "dia_semana", "hora_inicio_min"),
+        Index("ix_sesiones_grupo_fingerprint", "grupo_id", "session_fingerprint"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grupo_id: Mapped[int] = mapped_column(
+        ForeignKey("grupos.id", ondelete="CASCADE"), nullable=False
+    )
+    ubicacion_id: Mapped[int] = mapped_column(
+        ForeignKey("ubicaciones.id", ondelete="RESTRICT"), nullable=False
+    )
+    dia_semana: Mapped[int] = mapped_column(Integer, nullable=False)
+    hora_inicio_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    hora_fin_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    hora_texto_raw: Mapped[str] = mapped_column(String(32), nullable=False)
+    fecha_inicio: Mapped[date | None] = mapped_column(Date, nullable=True)
+    fecha_fin: Mapped[date | None] = mapped_column(Date, nullable=True)
+    tiene_ndoc: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    session_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    activa_en_ultima_oferta: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reconciliacion_estado: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="conciliada"
+    )
+    es_override_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    fuente_pagina_inicio: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    fuente_pagina_fin: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    bbox_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    texto_crudo: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    grupo: Mapped[GrupoORM] = relationship(back_populates="sesiones")
+    ubicacion: Mapped[UbicacionORM] = relationship()
+    docentes_links: Mapped[list[SesionClaseDocenteORM]] = relationship(
+        back_populates="sesion", cascade="all, delete-orphan"
+    )
+
+
+class SesionClaseDocenteORM(Base):
+    """Tabla puente N:M que soporta 0 (NDOC), 1 o multiples docentes (co-docencia)."""
+
+    __tablename__ = "sesion_clase_docentes"
+
+    sesion_clase_id: Mapped[int] = mapped_column(
+        ForeignKey("sesiones_clase.id", ondelete="CASCADE"), primary_key=True
+    )
+    docente_id: Mapped[int] = mapped_column(
+        ForeignKey("docentes.id", ondelete="RESTRICT"), primary_key=True
+    )
+    es_override_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    sesion: Mapped[SesionClaseORM] = relationship(back_populates="docentes_links")
+    docente: Mapped[DocenteORM] = relationship()
+
+
+class FuenteDocumentoORM(Base):
+    __tablename__ = "fuentes_documento"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    nombre_archivo: Mapped[str] = mapped_column(String(260), nullable=False)
+    ruta_local: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    tipo_fuente: Mapped[str] = mapped_column(String(48), nullable=False, default="academusoft_pdf")
+    fecha_reporte_academusoft: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    total_paginas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    metodo_extraccion: Mapped[str] = mapped_column(String(32), nullable=False, default="vectorial")
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class RegistroImportacionORM(Base):
+    __tablename__ = "registros_importacion"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fuente_documento_id: Mapped[int] = mapped_column(
+        ForeignKey("fuentes_documento.id", ondelete="RESTRICT"), nullable=False
+    )
+    periodo_id: Mapped[int] = mapped_column(
+        ForeignKey("periodos_academicos.id", ondelete="CASCADE"), nullable=False
+    )
+    estado: Mapped[str] = mapped_column(String(32), nullable=False, default="completada")
+    asignaturas_detectadas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    grupos_detectados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sesiones_detectadas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    advertencias_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    importado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    fuente: Mapped[FuenteDocumentoORM] = relationship()
+    periodo: Mapped[PeriodoAcademicoORM] = relationship(back_populates="importaciones")
+
+
+class CoincidenciaHistoricaORM(Base):
+    __tablename__ = "coincidencias_historicas"
+    __table_args__ = (
+        Index("ix_coincidencias_grupo_puntaje", "grupo_objetivo_id", "puntaje"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grupo_objetivo_id: Mapped[int] = mapped_column(
+        ForeignKey("grupos.id", ondelete="CASCADE"), nullable=False
+    )
+    grupo_historico_id: Mapped[int] = mapped_column(
+        ForeignKey("grupos.id", ondelete="CASCADE"), nullable=False
+    )
+    docente_sugerido_id: Mapped[int | None] = mapped_column(
+        ForeignKey("docentes.id", ondelete="SET NULL"), nullable=True
+    )
+    ubicacion_sugerida_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ubicaciones.id", ondelete="SET NULL"), nullable=True
+    )
+    disciplina_sugerida: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    puntaje: Mapped[float] = mapped_column(Float, nullable=False)
+    nivel_confianza: Mapped[str] = mapped_column(String(32), nullable=False)
+    evidencia_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    estado_validacion: Mapped[str] = mapped_column(String(32), nullable=False, default="sugerida")
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    grupo_objetivo: Mapped[GrupoORM] = relationship(foreign_keys=[grupo_objetivo_id])
+    grupo_historico: Mapped[GrupoORM] = relationship(foreign_keys=[grupo_historico_id])
+    docente_sugerido: Mapped[DocenteORM | None] = relationship()
+    ubicacion_sugerida: Mapped[UbicacionORM | None] = relationship()
+
+
+# --- Fase 2: Generador de horarios, versionado y Planificado vs. Matriculado ---
+
+
+class HorarioORM(Base):
+    """Entidad raiz de un horario academico versionado por periodo."""
+
+    __tablename__ = "horarios"
+    __table_args__ = (
+        Index("ix_horarios_periodo_estado", "periodo_id", "tipo_estado"),
+        Index(
+            "uq_horarios_unico_matriculado_periodo",
+            "periodo_id",
+            unique=True,
+            sqlite_where=text("tipo_estado = 'matriculado'"),
+        ),
+        CheckConstraint(
+            "tipo_estado IN ('planificado', 'matriculado', 'archivado')",
+            name="ck_horarios_tipo_estado",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    periodo_id: Mapped[int] = mapped_column(
+        ForeignKey("periodos_academicos.id", ondelete="CASCADE"), nullable=False
+    )
+    nombre: Mapped[str] = mapped_column(String(160), nullable=False)
+    tipo_estado: Mapped[str] = mapped_column(String(32), nullable=False, default="planificado")
+    version_activa_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "versiones_horario.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_horarios_version_activa_id_versiones_horario",
+        ),
+        nullable=True,
+        index=True,
+    )
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    usuario: Mapped[UsuarioORM] = relationship()
+    periodo: Mapped[PeriodoAcademicoORM] = relationship()
+    versiones: Mapped[list[VersionHorarioORM]] = relationship(
+        back_populates="horario",
+        foreign_keys="[VersionHorarioORM.horario_id]",
+        cascade="all, delete-orphan",
+        order_by="VersionHorarioORM.numero_version.desc()",
+    )
+
+
+class VersionHorarioORM(Base):
+    """Instantanea versionada e inmutable de un horario (generado por HiGHS o editado manualmente)."""
+
+    __tablename__ = "versiones_horario"
+    __table_args__ = (
+        UniqueConstraint("horario_id", "numero_version", name="uq_version_horario_num"),
+        CheckConstraint("numero_version >= 1", name="ck_versiones_horario_num_pos"),
+        CheckConstraint(
+            "puntaje_optimizacion >= 0.0 AND puntaje_optimizacion <= 100.0",
+            name="ck_versiones_horario_puntaje_rango",
+        ),
+        CheckConstraint(
+            "NOT (es_parcial = 1 AND is_proven_optimal = 1)",
+            name="ck_versiones_horario_parcial_no_optima",
+        ),
+        CheckConstraint(
+            "feasibility_status IN ('FEASIBLE_COMPLETE', 'FEASIBLE_PARTIAL', 'NO_SOLUTION')",
+            name="ck_versiones_horario_feasibility",
+        ),
+        CheckConstraint(
+            "termination_status IN ('OPTIMAL', 'TIME_LIMIT', 'ITERATION_LIMIT', "
+            "'MEMORY_LIMIT', 'INTERRUPTED', 'INFEASIBLE', 'UNBOUNDED_OR_INDETERMINATE', "
+            "'SOLVER_ERROR')",
+            name="ck_versiones_horario_termination",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    horario_id: Mapped[int] = mapped_column(
+        ForeignKey("horarios.id", ondelete="CASCADE"), nullable=False
+    )
+    numero_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    termination_status: Mapped[str] = mapped_column(String(40), nullable=False, default="OPTIMAL")
+    feasibility_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="FEASIBLE_COMPLETE"
+    )
+    is_proven_optimal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    mip_relative_gap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    puntaje_optimizacion: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    explicacion_sacrificios_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    preferencias_usadas_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    es_parcial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    horario: Mapped[HorarioORM] = relationship(
+        back_populates="versiones",
+        foreign_keys=[horario_id],
+    )
+    grupos_links: Mapped[list[VersionHorarioGrupoORM]] = relationship(
+        back_populates="version", cascade="all, delete-orphan"
+    )
+
+
+class VersionHorarioGrupoORM(Base):
+    """Tabla puente N:M entre VersionHorario y Grupo con soporte de overrides manuales y fijacion."""
+
+    __tablename__ = "version_horario_grupos"
+
+    version_horario_id: Mapped[int] = mapped_column(
+        ForeignKey("versiones_horario.id", ondelete="CASCADE"), primary_key=True
+    )
+    grupo_id: Mapped[int] = mapped_column(
+        ForeignKey("grupos.id", ondelete="RESTRICT"), primary_key=True
+    )
+    override_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+    version: Mapped[VersionHorarioORM] = relationship(back_populates="grupos_links")
+    grupo: Mapped[GrupoORM] = relationship()
+
+
+# --- Fase 3: Calendario unificado, disponibilidad y capacidad diaria ---
+
+
+class EventoCalendarioORM(Base):
+    """Evento unificado de calendario (personal, clase excepcion, sesion trabajo, .ics, sync)."""
+
+    __tablename__ = "eventos_calendario"
+    __table_args__ = (
+        CheckConstraint(
+            "tipo_evento IN ('clase', 'sesion_trabajo', 'entrega', 'personal', "
+            "'ics_importado', 'externo_sync')",
+            name="ck_eventos_calendario_tipo",
+        ),
+        CheckConstraint(
+            "(todo_el_dia = 1 AND inicio_utc <= fin_utc) OR (inicio_utc < fin_utc)",
+            name="ck_eventos_calendario_rango",
+        ),
+        Index("ix_eventos_calendario_usuario_rango", "usuario_id", "inicio_utc", "fin_utc"),
+        Index("ix_eventos_calendario_recurrencia_padre", "recurrencia_padre_id"),
+        Index("ix_eventos_calendario_tipo_ref", "tipo_evento", "referencia_entidad_id"),
+        Index(
+            "uq_eventos_calendario_usuario_ext_uid",
+            "usuario_id",
+            "external_uid",
+            unique=True,
+            sqlite_where=text("external_uid IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    tipo_evento: Mapped[str] = mapped_column(String(32), nullable=False, default="personal")
+    titulo: Mapped[str] = mapped_column(String(220), nullable=False)
+    descripcion: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ubicacion_texto: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    inicio_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    fin_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    todo_el_dia: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    bloquea_disponibilidad: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    referencia_entidad_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    recurrencia_rrule: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    exdates_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    recurrencia_padre_id: Mapped[int | None] = mapped_column(
+        ForeignKey("eventos_calendario.id", ondelete="CASCADE"), nullable=True
+    )
+    recurrence_instance_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    external_uid: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    color_hex: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class CapacidadDiariaORM(Base):
+    """Excepciones de carga diaria por dia de semana (1..7) o fecha puntual."""
+
+    __tablename__ = "capacidades_diarias"
+    __table_args__ = (
+        CheckConstraint(
+            "(dia_semana IS NOT NULL AND fecha_especifica IS NULL) "
+            "OR (dia_semana IS NULL AND fecha_especifica IS NOT NULL)",
+            name="ck_capacidades_diarias_alcance_exclusivo",
+        ),
+        CheckConstraint(
+            "dia_semana IS NULL OR (dia_semana >= 1 AND dia_semana <= 7)",
+            name="ck_capacidades_diarias_dia_semana",
+        ),
+        CheckConstraint("max_horas > 0.0 AND max_horas <= 16.0", name="ck_capacidades_diarias_horas"),
+        CheckConstraint(
+            "max_sesiones >= 0 AND max_sesiones <= 12",
+            name="ck_capacidades_diarias_sesiones",
+        ),
+        CheckConstraint(
+            "duracion_min_min >= 15 AND duracion_max_min >= duracion_min_min",
+            name="ck_capacidades_diarias_duracion",
+        ),
+        CheckConstraint(
+            "descanso_min >= 0 AND max_consecutivas >= 1 AND reserva_libre_min >= 0",
+            name="ck_capacidades_diarias_limites",
+        ),
+        Index(
+            "uq_capacidades_diarias_usuario_dia",
+            "usuario_id",
+            "dia_semana",
+            unique=True,
+            sqlite_where=text("dia_semana IS NOT NULL"),
+        ),
+        Index(
+            "uq_capacidades_diarias_usuario_fecha",
+            "usuario_id",
+            "fecha_especifica",
+            unique=True,
+            sqlite_where=text("fecha_especifica IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    dia_semana: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fecha_especifica: Mapped[date | None] = mapped_column(Date, nullable=True)
+    max_horas: Mapped[float] = mapped_column(Float, nullable=False, default=4.0)
+    max_sesiones: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
+    duracion_min_min: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    duracion_max_min: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
+    descanso_min: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    max_consecutivas: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    es_dia_descanso: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reserva_libre_min: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+# --- Fase 4: Modulo Tasks (SIGA), planes versionados, adjuntos e historial de estados ---
+
+
+class ActividadORM(Base):
+    """Actividad academica o personal independiente de su PlanDesarrollo."""
+
+    __tablename__ = "actividades"
+    __table_args__ = (
+        CheckConstraint(
+            "categoria IN ('consulta', 'taller', 'investigacion', 'estudio', "
+            "'exposicion', 'proyecto', 'lectura', 'personalizada')",
+            name="ck_actividades_categoria",
+        ),
+        CheckConstraint(
+            "prioridad IN ('baja', 'normal', 'alta', 'critica')",
+            name="ck_actividades_prioridad",
+        ),
+        CheckConstraint(
+            "estado IN ('pendiente', 'en_desarrollo', 'finalizado')",
+            name="ck_actividades_estado",
+        ),
+        CheckConstraint("tiempo_estimado_min >= 15", name="ck_actividades_tiempo_estimado"),
+        CheckConstraint("tiempo_registrado_min >= 0", name="ck_actividades_tiempo_registrado"),
+        Index("ix_actividades_usuario_estado_entrega", "usuario_id", "estado", "fecha_entrega"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    asignatura_id: Mapped[int | None] = mapped_column(
+        ForeignKey("asignaturas.id", ondelete="SET NULL"), nullable=True
+    )
+    nombre: Mapped[str] = mapped_column(String(240), nullable=False)
+    objetivos: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    categoria: Mapped[str] = mapped_column(String(32), nullable=False, default="taller")
+    prioridad: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
+    estado: Mapped[str] = mapped_column(String(24), nullable=False, default="pendiente")
+    fecha_entrega: Mapped[date] = mapped_column(Date, nullable=False)
+    hora_entrega: Mapped[time | None] = mapped_column(Time, nullable=True)
+    tiempo_estimado_min: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    tiempo_registrado_min: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notas: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    duracion_sesion_preferida_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confirmacion_cierre_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    asignatura: Mapped[AsignaturaORM | None] = relationship()
+    subtareas: Mapped[list[SubtareaActividadORM]] = relationship(
+        back_populates="actividad", cascade="all, delete-orphan"
+    )
+    adjuntos: Mapped[list[AdjuntoActividadORM]] = relationship(
+        back_populates="actividad", cascade="all, delete-orphan"
+    )
+    plan: Mapped[PlanDesarrolloORM | None] = relationship(
+        back_populates="actividad", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class SubtareaActividadORM(Base):
+    __tablename__ = "subtareas_actividad"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actividad_id: Mapped[int] = mapped_column(
+        ForeignKey("actividades.id", ondelete="CASCADE"), nullable=False
+    )
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    titulo: Mapped[str] = mapped_column(String(240), nullable=False)
+    completada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    actividad: Mapped[ActividadORM] = relationship(back_populates="subtareas")
+
+
+class AdjuntoActividadORM(Base):
+    __tablename__ = "adjuntos_actividad"
+    __table_args__ = (
+        CheckConstraint(
+            "modo_almacenamiento IN ('copia_gestionada', 'enlace_externo')",
+            name="ck_adjuntos_actividad_modo",
+        ),
+        CheckConstraint("tamano_bytes >= 0", name="ck_adjuntos_actividad_tamano"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actividad_id: Mapped[int] = mapped_column(
+        ForeignKey("actividades.id", ondelete="CASCADE"), nullable=False
+    )
+    modo_almacenamiento: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="copia_gestionada"
+    )
+    ruta_relativa: Mapped[str] = mapped_column(Text, nullable=False)
+    nombre_original: Mapped[str] = mapped_column(String(255), nullable=False)
+    tamano_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    actividad: Mapped[ActividadORM] = relationship(back_populates="adjuntos")
+
+
+class PlanDesarrolloORM(Base):
+    __tablename__ = "planes_desarrollo"
+    __table_args__ = (
+        CheckConstraint(
+            "origen_generacion IN ('plantilla', 'manual', 'ia')",
+            name="ck_planes_desarrollo_origen",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actividad_id: Mapped[int] = mapped_column(
+        ForeignKey("actividades.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    objetivo_general: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    version_vigente_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "versiones_plan.id",
+            name="fk_planes_desarrollo_version_vigente",
+            ondelete="SET NULL",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
+    origen_generacion: Mapped[str] = mapped_column(String(24), nullable=False, default="plantilla")
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    actividad: Mapped[ActividadORM] = relationship(back_populates="plan")
+    versiones: Mapped[list[VersionPlanORM]] = relationship(
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        foreign_keys="VersionPlanORM.plan_id",
+    )
+
+
+class VersionPlanORM(Base):
+    __tablename__ = "versiones_plan"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "numero_version", name="uq_versiones_plan_num"),
+        CheckConstraint("numero_version >= 1", name="ck_versiones_plan_num_pos"),
+        CheckConstraint("margen_aplicado_dias >= 0", name="ck_versiones_plan_margen_pos"),
+        CheckConstraint("tiempo_global_aplicado_min >= 0", name="ck_versiones_plan_global_pos"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(
+        ForeignKey("planes_desarrollo.id", ondelete="CASCADE"), nullable=False
+    )
+    numero_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_origen_id: Mapped[int | None] = mapped_column(
+        ForeignKey("versiones_plan.id", ondelete="SET NULL"), nullable=True
+    )
+    motivo_cambio: Mapped[str] = mapped_column(Text, nullable=False, default="Plan inicial")
+    margen_aplicado_dias: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fecha_meta_planificacion: Mapped[date] = mapped_column(Date, nullable=False)
+    tiempo_global_aplicado_min: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    plan: Mapped[PlanDesarrolloORM] = relationship(
+        back_populates="versiones", foreign_keys=[plan_id]
+    )
+    etapas: Mapped[list[EtapaPlanORM]] = relationship(
+        back_populates="version_plan", cascade="all, delete-orphan"
+    )
+    jornadas: Mapped[list[JornadaPlanORM]] = relationship(
+        back_populates="version_plan", cascade="all, delete-orphan"
+    )
+
+
+class EtapaPlanORM(Base):
+    __tablename__ = "etapas_plan"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version_plan_id: Mapped[int] = mapped_column(
+        ForeignKey("versiones_plan.id", ondelete="CASCADE"), nullable=False
+    )
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    titulo: Mapped[str] = mapped_column(String(220), nullable=False)
+    descripcion: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resultado_esperado: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    version_plan: Mapped[VersionPlanORM] = relationship(back_populates="etapas")
+
+
+class JornadaPlanORM(Base):
+    __tablename__ = "jornadas_plan"
+    __table_args__ = (
+        CheckConstraint(
+            "estado IN ('pendiente', 'en_desarrollo', 'completada', 'reprogramada')",
+            name="ck_jornadas_plan_estado",
+        ),
+        CheckConstraint("duracion_estimada_min >= 15", name="ck_jornadas_plan_duracion"),
+        CheckConstraint("tiempo_real_min >= 0", name="ck_jornadas_plan_tiempo_real"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version_plan_id: Mapped[int] = mapped_column(
+        ForeignKey("versiones_plan.id", ondelete="CASCADE"), nullable=False
+    )
+    etapa_id: Mapped[int | None] = mapped_column(
+        ForeignKey("etapas_plan.id", ondelete="SET NULL"), nullable=True
+    )
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    titulo: Mapped[str] = mapped_column(String(240), nullable=False)
+    fecha_sugerida: Mapped[date | None] = mapped_column(Date, nullable=True)
+    duracion_estimada_min: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    resultado_esperado: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    estado: Mapped[str] = mapped_column(String(24), nullable=False, default="pendiente")
+    notas: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    completada_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tiempo_real_min: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    version_plan: Mapped[VersionPlanORM] = relationship(back_populates="jornadas")
+    instrucciones: Mapped[list[InstruccionPlanORM]] = relationship(
+        back_populates="jornada", cascade="all, delete-orphan"
+    )
+    sesiones: Mapped[list[SesionTrabajoORM]] = relationship(
+        back_populates="jornada", cascade="all, delete-orphan"
+    )
+    registros_tiempo: Mapped[list[RegistroTiempoTrabajoORM]] = relationship(
+        back_populates="jornada",
+        foreign_keys="[RegistroTiempoTrabajoORM.jornada_id]",
+    )
+
+
+class InstruccionPlanORM(Base):
+    __tablename__ = "instrucciones_plan"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    jornada_id: Mapped[int] = mapped_column(
+        ForeignKey("jornadas_plan.id", ondelete="CASCADE"), nullable=False
+    )
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    contenido: Mapped[str] = mapped_column(Text, nullable=False)
+    completada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    jornada: Mapped[JornadaPlanORM] = relationship(back_populates="instrucciones")
+
+
+class SesionTrabajoORM(Base):
+    __tablename__ = "sesiones_trabajo"
+    __table_args__ = (
+        CheckConstraint(
+            "estado IN ('programada', 'en_curso', 'completada', 'reprogramada', 'cancelada')",
+            name="ck_sesiones_trabajo_estado",
+        ),
+        CheckConstraint("inicio_utc < fin_utc", name="ck_sesiones_trabajo_rango"),
+        CheckConstraint("duracion_min >= 15", name="ck_sesiones_trabajo_duracion"),
+        CheckConstraint("tiempo_real_min >= 0", name="ck_sesiones_trabajo_tiempo_real"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    jornada_id: Mapped[int] = mapped_column(
+        ForeignKey("jornadas_plan.id", ondelete="CASCADE"), nullable=False
+    )
+    evento_calendario_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "eventos_calendario.id",
+            ondelete="RESTRICT",
+            name="fk_sesiones_trabajo_evento_calendario",
+        ),
+        nullable=True,
+    )
+    inicio_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    fin_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    duracion_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    estado: Mapped[str] = mapped_column(String(24), nullable=False, default="programada")
+    tiempo_real_min: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    jornada: Mapped[JornadaPlanORM] = relationship(back_populates="sesiones")
+
+
+class RegistroTiempoTrabajoORM(Base):
+    """Registro independiente y auditable de tiempo realmente ejecutado (A5-02 / A5-04)."""
+
+    __tablename__ = "registros_tiempo_trabajo"
+    __table_args__ = (
+        CheckConstraint("minutos > 0", name="ck_registros_tiempo_minutos_pos"),
+        CheckConstraint(
+            "origen IN ('sesion_calendario', 'fuera_calendario', 'global_actividad', 'reorganizacion')",
+            name="ck_registros_tiempo_origen",
+        ),
+        Index("ix_registros_tiempo_actividad", "actividad_id"),
+        Index("ix_registros_tiempo_jornada", "jornada_id"),
+        Index("ix_registros_tiempo_sesion", "sesion_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actividad_id: Mapped[int] = mapped_column(
+        ForeignKey("actividades.id", ondelete="CASCADE"), nullable=False
+    )
+    version_plan_id: Mapped[int | None] = mapped_column(
+        ForeignKey("versiones_plan.id", ondelete="SET NULL"), nullable=True
+    )
+    jornada_id: Mapped[int | None] = mapped_column(
+        ForeignKey("jornadas_plan.id", ondelete="SET NULL"), nullable=True
+    )
+    sesion_id: Mapped[int | None] = mapped_column(
+        ForeignKey("sesiones_trabajo.id", ondelete="SET NULL"), nullable=True
+    )
+    minutos: Mapped[int] = mapped_column(Integer, nullable=False)
+    origen: Mapped[str] = mapped_column(String(32), nullable=False, default="fuera_calendario")
+    registrado_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    nota: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    jornada: Mapped[JornadaPlanORM | None] = relationship(
+        back_populates="registros_tiempo",
+        foreign_keys=[jornada_id],
+    )
+
+
+class HistorialEstadoORM(Base):
+    __tablename__ = "historial_estados"
+    __table_args__ = (
+        CheckConstraint(
+            "origen IN ('manual', 'automatico', 'replanificacion', 'assisgo')",
+            name="ck_historial_estados_origen",
+        ),
+        Index("ix_historial_estados_entidad", "entidad_tipo", "entidad_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entidad_tipo: Mapped[str] = mapped_column(String(32), nullable=False)
+    entidad_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    estado_anterior: Mapped[str] = mapped_column(String(32), nullable=False)
+    estado_nuevo: Mapped[str] = mapped_column(String(32), nullable=False)
+    origen: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")
+    nota: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    registrado_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )

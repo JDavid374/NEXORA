@@ -1,0 +1,684 @@
+"""Composition Root (DI), secuencia de arranque determinista y cierre seguro de NEXORA."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import tempfile
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from nexora import __version__
+from nexora.application.ports.pdf_exporter_port import (
+    PlanPdfExportRequest,
+    SchedulePdfExportRequest,
+)
+from nexora.application.services.event_bus import EventBus
+from nexora.application.services.historical_matcher_service import HistoricalMatcherService
+from nexora.application.use_cases.calendar.import_ics_calendar import ImportIcsCalendarUseCase
+from nexora.application.use_cases.calendar.manage_calendar_events import (
+    ManageCalendarEventsUseCase,
+)
+from nexora.application.use_cases.calendar.manage_daily_capacity import ManageDailyCapacityUseCase
+from nexora.application.use_cases.calendar.query_calendar_availability import (
+    QueryCalendarAvailabilityUseCase,
+)
+from nexora.application.use_cases.planner.delete_academic_period import (
+    DeleteAcademicPeriodUseCase,
+)
+from nexora.application.use_cases.planner.edit_schedule import EditScheduleUseCase
+from nexora.application.use_cases.planner.export_schedule_pdf import ExportSchedulePdfUseCase
+from nexora.application.use_cases.planner.generate_schedules import GenerateSchedulesUseCase
+from nexora.application.use_cases.planner.import_academic_offer import ImportAcademicOfferUseCase
+from nexora.application.use_cases.planner.resolve_reconciliation_ambiguity import (
+    ResolveReconciliationAmbiguityUseCase,
+)
+from nexora.application.use_cases.planner.run_historical_matching import (
+    RunHistoricalMatchingUseCase,
+)
+from nexora.application.use_cases.planner.save_schedule_version import SaveScheduleVersionUseCase
+from nexora.application.use_cases.planner.validate_historical_match import (
+    ValidateHistoricalMatchUseCase,
+)
+from nexora.application.use_cases.tasks.export_plan_pdf import ExportPlanPdfUseCase
+from nexora.application.use_cases.tasks.generate_development_plan import (
+    GenerateDevelopmentPlanUseCase,
+)
+from nexora.application.use_cases.tasks.manage_activities import ManageActivitiesUseCase
+from nexora.application.use_cases.tasks.reorganize_development_plan import (
+    ReorganizeDevelopmentPlanUseCase,
+)
+from nexora.domain.enums.domain_enums import NotificationLevel
+from nexora.domain.exceptions.errors import ConfigurationError
+from nexora.infrastructure.calendar.ics_importer import ICalendarOfflineParser
+from nexora.infrastructure.configuration.manager import ConfigManager
+from nexora.infrastructure.configuration.paths import AppPaths, resolve_app_paths
+from nexora.infrastructure.configuration.schema import NexoraConfig
+from nexora.infrastructure.logging.logger_config import (
+    close_logging_handlers,
+    configure_logging,
+)
+from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
+from nexora.infrastructure.optimization.highs_schedule_solver import HiGHSScheduleSolver
+from nexora.infrastructure.pdf.academusoft_parser import AcademusoftParser
+from nexora.infrastructure.pdf.ocr_fallback import PyTesseractOcrAdapter
+from nexora.infrastructure.persistence.database.backup_archive import (
+    restore_integral_backup_zip,
+    verify_backup_archive,
+)
+from nexora.infrastructure.persistence.database.engine import (
+    backup_sqlite_database,
+    checkpoint_and_dispose,
+    create_session_factory,
+    create_sqlite_engine,
+    run_safe_migrations,
+)
+from nexora.infrastructure.persistence.database.orm_models import AppMetadataORM, UsuarioORM
+from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
+from nexora.infrastructure.security.keyring_store import (
+    InMemoryCredentialStore,
+    KeyringCredentialStore,
+)
+from nexora.infrastructure.tasks.activity_document_extractor import (
+    OfflineActivityDocumentExtractor,
+)
+from nexora.infrastructure.tasks.attachment_store import LocalAttachmentStore
+from nexora.presentation.navigation.router import AppRouter
+from nexora.presentation.qt_event_bridge import QtEventBusBridge
+from nexora.presentation.theme_controller import ThemeController
+from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
+from nexora.presentation.viewmodels.base_viewmodel import WorkerPool
+from nexora.presentation.viewmodels.calendar_vm import CalendarViewModel
+from nexora.presentation.viewmodels.dashboard_vm import DashboardViewModel
+from nexora.presentation.viewmodels.my_schedule_vm import MyScheduleViewModel
+from nexora.presentation.viewmodels.planner_builder_vm import PlannerBuilderViewModel
+from nexora.presentation.viewmodels.planner_import_vm import PlannerImportViewModel
+from nexora.presentation.viewmodels.settings_vm import SettingsViewModel
+from nexora.presentation.viewmodels.tasks_vm import TasksViewModel
+
+logger = logging.getLogger(__name__)
+
+REQUIRED_FONT_FAMILIES: tuple[str, ...] = (
+    "Space Grotesk",
+    "Inter",
+    "JetBrains Mono",
+)
+
+
+@dataclass
+class AppContainer:
+    """Contenedor de dependencias principales ensamblado en el arranque."""
+
+    paths: AppPaths
+    config_manager: ConfigManager
+    config: NexoraConfig
+    engine: Engine
+    session_factory: sessionmaker[Session]
+    event_bus: EventBus
+    qt_event_bridge: QtEventBusBridge
+    notifier: InAppNotifier
+    credential_store: KeyringCredentialStore | InMemoryCredentialStore
+    worker_pool: WorkerPool
+    theme_controller: ThemeController
+    router: AppRouter
+    shell_vm: AppShellViewModel
+    dashboard_vm: DashboardViewModel
+    settings_vm: SettingsViewModel
+    planner_import_vm: PlannerImportViewModel
+    planner_builder_vm: PlannerBuilderViewModel
+    my_schedule_vm: MyScheduleViewModel
+    calendar_vm: CalendarViewModel
+    tasks_vm: TasksViewModel
+    import_offer_uc: ImportAcademicOfferUseCase
+    historical_match_uc: RunHistoricalMatchingUseCase
+    validate_match_uc: ValidateHistoricalMatchUseCase
+    resolve_ambiguity_uc: ResolveReconciliationAmbiguityUseCase
+    generate_schedules_uc: GenerateSchedulesUseCase
+    save_schedule_uc: SaveScheduleVersionUseCase
+    edit_schedule_uc: EditScheduleUseCase
+    export_schedule_pdf_uc: ExportSchedulePdfUseCase
+    manage_calendar_events_uc: ManageCalendarEventsUseCase
+    import_ics_uc: ImportIcsCalendarUseCase
+    manage_daily_capacity_uc: ManageDailyCapacityUseCase
+    query_calendar_uc: QueryCalendarAvailabilityUseCase
+    manage_activities_uc: ManageActivitiesUseCase
+    generate_plan_uc: GenerateDevelopmentPlanUseCase
+    reorganize_plan_uc: ReorganizeDevelopmentPlanUseCase
+    export_plan_pdf_uc: ExportPlanPdfUseCase
+    ephemeral_root: Path | None = None
+    _closed: bool = False
+    _shutdown_clean: bool = False
+    _shutdown_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @property
+    def is_ephemeral(self) -> bool:
+        return self.ephemeral_root is not None
+
+    @property
+    def shutdown_clean(self) -> bool:
+        return self._shutdown_clean
+
+    def create_uow(self) -> SqlAlchemyUnitOfWork:
+        return SqlAlchemyUnitOfWork(self.session_factory)
+
+    def shutdown(
+        self,
+        *,
+        worker_timeout_ms: int = 5000,
+        worker_grace_ms: int = 3000,
+    ) -> bool:
+        """Cierre seguro e idempotente: drena WorkerPool antes de cerrar SQLite WAL.
+
+        No trunca ni cierra el motor SQLite mientras existan trabajadores activos; si los
+        trabajadores exceden tanto `worker_timeout_ms` como `worker_grace_ms`, registra el
+        error de forma explicita, guarda `nexora_config.json` y evita corromper conexiones activas.
+        """
+        with self._shutdown_lock:
+            if self._closed:
+                return self._shutdown_clean
+            self._closed = True
+
+        logger.info("Iniciando cierre ordenado de NEXORA...")
+        self.qt_event_bridge.close()
+        workers_drained = self.worker_pool.shutdown(
+            timeout_ms=worker_timeout_ms,
+            grace_ms=worker_grace_ms,
+        )
+
+        config_saved = True
+        try:
+            self.config_manager.save(self.config)
+        except Exception:
+            config_saved = False
+            logger.exception("Error al guardar nexora_config.json durante el cierre")
+
+        if workers_drained:
+            checkpoint_ok = checkpoint_and_dispose(self.engine)
+            self._shutdown_clean = bool(config_saved and checkpoint_ok)
+            if self._shutdown_clean:
+                logger.info("Cierre de NEXORA completado limpiamente.")
+            else:
+                logger.error(
+                    "Cierre de NEXORA incompleto (config_saved=%s, checkpoint_ok=%s).",
+                    config_saved,
+                    checkpoint_ok,
+                )
+            if self.ephemeral_root is not None:
+                logger.info(
+                    "Eliminando entorno efimero de desarrollo: %s",
+                    self.ephemeral_root,
+                )
+                close_logging_handlers()
+                shutil.rmtree(self.ephemeral_root, ignore_errors=True)
+            else:
+                close_logging_handlers()
+        else:
+            self._shutdown_clean = False
+            logger.error(
+                "No se ejecuto wal_checkpoint/dispose inmediato porque persisten %d "
+                "trabajador(es) activo(s) tras agotar el tiempo de espera.",
+                self.worker_pool.active_count,
+            )
+
+        return self._shutdown_clean
+
+
+def _ensure_initial_records(session_factory: sessionmaker[Session], config: NexoraConfig) -> None:
+    """Garantiza un usuario local inicial y metadata de version en SQLite."""
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        existing_user = uow.session.scalar(select(UsuarioORM).limit(1))
+        if existing_user is None:
+            uow.session.add(
+                UsuarioORM(
+                    nombre="Estudiante NEXORA",
+                    zona_horaria=config.locale.timezone,
+                )
+            )
+        ver_meta = uow.session.get(AppMetadataORM, "app_version")
+        if ver_meta is None:
+            uow.session.add(AppMetadataORM(clave="app_version", valor=__version__))
+        else:
+            ver_meta.valor = __version__
+        uow.commit()
+
+
+def load_embedded_fonts(fonts_dir: Path, *, strict: bool = True) -> list[str]:
+    """Registra fuentes TTF embebidas en resources/fonts/ y verifica familias obligatorias."""
+    loaded_set: set[str] = set()
+    if fonts_dir.exists():
+        for ttf_path in sorted(fonts_dir.glob("*.ttf")):
+            font_id = QFontDatabase.addApplicationFont(str(ttf_path))
+            if font_id >= 0:
+                loaded_set.update(QFontDatabase.applicationFontFamilies(font_id))
+            else:
+                logger.warning("No se pudo registrar fuente embebida: %s", ttf_path)
+    else:
+        logger.error("Directorio de fuentes no encontrado: %s", fonts_dir)
+
+    missing = [family for family in REQUIRED_FONT_FAMILIES if family not in loaded_set]
+    if missing:
+        msg = f"Faltan familias tipograficas obligatorias en {fonts_dir}: {missing}"
+        logger.error(msg)
+        if strict:
+            raise ConfigurationError(msg, code="MISSING_FONTS")
+
+    app = QGuiApplication.instance()
+    if isinstance(app, QGuiApplication) and "Inter" in loaded_set:
+        app.setFont(QFont("Inter"))
+
+    return sorted(loaded_set)
+
+
+def _seed_ephemeral_snapshot(source_paths: AppPaths, target_paths: AppPaths) -> None:
+    """Clona en solo lectura configuracion y BD reales hacia el entorno efimero temporal."""
+    if source_paths.config_file.exists():
+        target_paths.config_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_paths.config_file, target_paths.config_file)
+    if source_paths.db_file.exists() and source_paths.db_file.stat().st_size > 0:
+        backup_sqlite_database(source_paths.db_file, target_paths.db_file)
+
+
+class _LazyReportLabExporter:
+    """Proxy ligero que difiere el import de ReportLab hasta la primera exportacion PDF."""
+
+    def __init__(self, *, fonts_dir: Path, branding_dir: Path) -> None:
+        self._fonts_dir = fonts_dir
+        self._branding_dir = branding_dir
+        self._inner: object | None = None
+
+    def export_schedule_matrix_pdf(self, request: SchedulePdfExportRequest) -> Path:
+        from nexora.infrastructure.pdf.reportlab_exporter import ReportLabExporter
+
+        if self._inner is None:
+            self._inner = ReportLabExporter(
+                fonts_dir=self._fonts_dir,
+                branding_dir=self._branding_dir,
+            )
+        assert isinstance(self._inner, ReportLabExporter)
+        return self._inner.export_schedule_matrix_pdf(request)
+
+    def export_plan_pdf(self, request: PlanPdfExportRequest) -> Path:
+        from nexora.infrastructure.pdf.reportlab_exporter import ReportLabExporter
+
+        if self._inner is None:
+            self._inner = ReportLabExporter(
+                fonts_dir=self._fonts_dir,
+                branding_dir=self._branding_dir,
+            )
+        assert isinstance(self._inner, ReportLabExporter)
+        return self._inner.export_plan_pdf(request)
+
+
+def build_app_container(
+    *,
+    config_dir_override: Path | None = None,
+    data_dir_override: Path | None = None,
+    ephemeral: bool = False,
+    ephemeral_copy_existing: bool = False,
+    on_progress: Callable[[str, int], None] | None = None,
+) -> AppContainer:
+    """Ensambla el contenedor respetando el orden: rutas -> log -> config -> BD -> ViewModels.
+
+    Cuando `ephemeral=True`, crea un directorio temporal aislado para configuracion,
+    base de datos, respaldos, adjuntos y logs, y utiliza almacenamiento de credenciales
+    en memoria, garantizando que no se modifique la persistencia real del usuario.
+    """
+    def _report(msg: str, pct: int) -> None:
+        if on_progress is not None:
+            on_progress(msg, pct)
+
+    _report(
+        "Preparando entorno temporal aislado..."
+        if ephemeral
+        else "Cargando configuración...",
+        35,
+    )
+    ephemeral_root: Path | None = None
+    if ephemeral:
+        source_paths = (
+            resolve_app_paths(
+                config_dir_override=config_dir_override,
+                data_dir_override=data_dir_override,
+            )
+            if ephemeral_copy_existing
+            else None
+        )
+        ephemeral_root = Path(tempfile.mkdtemp(prefix="nexora_dev_ephemeral_"))
+        paths = resolve_app_paths(
+            config_dir_override=ephemeral_root / "config",
+            data_dir_override=ephemeral_root / "data",
+        )
+        paths.ensure_runtime_dirs()
+        if source_paths is not None:
+            _seed_ephemeral_snapshot(source_paths, paths)
+    else:
+        paths = resolve_app_paths(
+            config_dir_override=config_dir_override,
+            data_dir_override=data_dir_override,
+        )
+        paths.ensure_runtime_dirs()
+
+    configure_logging(paths.logs_dir)
+    if ephemeral_root is not None:
+        logger.warning(
+            "MODO DESARROLLADOR EFIMERO ACTIVO (sin persistencia real). Sandbox temporal: %s",
+            ephemeral_root,
+        )
+
+    config_manager = ConfigManager(paths.config_file)
+    config = config_manager.load()
+
+    _report("Verificando base de datos y migraciones...", 50)
+    run_safe_migrations(paths.db_file, paths.backups_dir)
+    engine = create_sqlite_engine(paths.db_file)
+    session_factory = create_session_factory(engine)
+    _ensure_initial_records(session_factory, config)
+
+    _report("Inicializando módulos y servicios...", 68)
+    event_bus = EventBus()
+    qt_event_bridge = QtEventBusBridge(event_bus)
+    notifier = InAppNotifier()
+    credential_store: KeyringCredentialStore | InMemoryCredentialStore = (
+        InMemoryCredentialStore() if ephemeral else KeyringCredentialStore()
+    )
+    worker_pool = WorkerPool()
+
+    theme_controller = ThemeController(
+        config=config,
+        config_manager=config_manager,
+        notifier=notifier,
+    )
+    router = AppRouter(config=config, config_manager=config_manager)
+
+    container_ref: list[AppContainer] = []
+
+    def _on_shutdown() -> None:
+        if container_ref:
+            container_ref[0].shutdown()
+
+    shell_vm = AppShellViewModel(
+        config=config,
+        config_manager=config_manager,
+        paths=paths,
+        notifier=notifier,
+        worker_pool=worker_pool,
+        shutdown_callback=_on_shutdown,
+        dev_ephemeral=ephemeral,
+    )
+    def _uow_factory() -> SqlAlchemyUnitOfWork:
+        return SqlAlchemyUnitOfWork(session_factory)
+
+    ics_parser = ICalendarOfflineParser()
+    manage_calendar_events_uc = ManageCalendarEventsUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    import_ics_uc = ImportIcsCalendarUseCase(
+        ics_parser=ics_parser,
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    manage_daily_capacity_uc = ManageDailyCapacityUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    query_calendar_uc = QueryCalendarAvailabilityUseCase(uow_factory=_uow_factory)
+
+    attachment_store = LocalAttachmentStore(paths.attachments_dir)
+    doc_extractor = OfflineActivityDocumentExtractor()
+    manage_activities_uc = ManageActivitiesUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+        attachment_store=attachment_store,
+        doc_extractor=doc_extractor,
+    )
+    generate_plan_uc = GenerateDevelopmentPlanUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    reorganize_plan_uc = ReorganizeDevelopmentPlanUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+
+    dashboard_vm = DashboardViewModel(
+        config=config,
+        worker_pool=worker_pool,
+        query_calendar_uc=query_calendar_uc,
+        manage_activities_uc=manage_activities_uc,
+        event_bus=qt_event_bridge,
+    )
+
+    def _on_config_reset(fresh_config: NexoraConfig) -> None:
+        if container_ref:
+            container_ref[0].config = fresh_config
+            container_ref[0].calendar_vm.reload_from_config(fresh_config)
+            container_ref[0].tasks_vm.reload_from_config(fresh_config)
+        theme_controller.reload_from_config(fresh_config)
+        router.reload_from_config(fresh_config)
+        shell_vm.reload_from_config(fresh_config)
+        dashboard_vm.reload_from_config(fresh_config)
+
+    def _on_restore_backup(zip_path: Path) -> dict[str, Any]:
+        # Verificar el respaldo antes de tocar las conexiones activas de SQLite (A4-09)
+        verify_backup_archive(zip_path)
+        engine.dispose()
+        manifest = restore_integral_backup_zip(
+            zip_path=zip_path,
+            target_db_path=paths.db_file,
+            target_attachments_dir=paths.attachments_dir,
+            target_config_path=paths.config_file,
+        )
+        if container_ref:
+            c = container_ref[0]
+            c.dashboard_vm.refresh()
+            c.calendar_vm.refresh()
+            c.tasks_vm.refresh()
+            c.planner_import_vm.refreshAll()
+            c.planner_builder_vm.refreshCatalog()
+            c.my_schedule_vm.refreshAll()
+        return manifest
+
+    settings_vm = SettingsViewModel(
+        config=config,
+        config_manager=config_manager,
+        paths=paths,
+        notifier=notifier,
+        worker_pool=worker_pool,
+        event_bus=event_bus,
+        on_reset_callback=_on_config_reset,
+        on_restore_backup_callback=_on_restore_backup,
+    )
+
+    pdf_parser = AcademusoftParser(ocr_adapter=PyTesseractOcrAdapter())
+    historical_matcher = HistoricalMatcherService()
+    import_offer_uc = ImportAcademicOfferUseCase(
+        pdf_extractor=pdf_parser,
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    historical_match_uc = RunHistoricalMatchingUseCase(
+        matcher=historical_matcher,
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    validate_match_uc = ValidateHistoricalMatchUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    resolve_ambiguity_uc = ResolveReconciliationAmbiguityUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    delete_period_uc = DeleteAcademicPeriodUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    planner_import_vm = PlannerImportViewModel(
+        import_uc=import_offer_uc,
+        match_uc=historical_match_uc,
+        validate_uc=validate_match_uc,
+        resolve_ambiguity_uc=resolve_ambiguity_uc,
+        delete_period_uc=delete_period_uc,
+        uow_factory=_uow_factory,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+
+    _report("Preparando vistas de Planner...", 80)
+    schedule_solver = HiGHSScheduleSolver()
+    pdf_exporter = _LazyReportLabExporter(
+        fonts_dir=paths.fonts_dir,
+        branding_dir=paths.branding_dir,
+    )
+    generate_schedules_uc = GenerateSchedulesUseCase(
+        solver=schedule_solver,
+        uow_factory=_uow_factory,
+    )
+    save_schedule_uc = SaveScheduleVersionUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    edit_schedule_uc = EditScheduleUseCase(
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
+    export_schedule_pdf_uc = ExportSchedulePdfUseCase(
+        pdf_exporter=pdf_exporter,
+        uow_factory=_uow_factory,
+    )
+    export_plan_pdf_uc = ExportPlanPdfUseCase(
+        pdf_exporter=pdf_exporter,
+        uow_factory=_uow_factory,
+    )
+    planner_builder_vm = PlannerBuilderViewModel(
+        generate_uc=generate_schedules_uc,
+        save_uc=save_schedule_uc,
+        uow_factory=_uow_factory,
+        config=config,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+    my_schedule_vm = MyScheduleViewModel(
+        edit_uc=edit_schedule_uc,
+        export_pdf_uc=export_schedule_pdf_uc,
+        builder_vm=planner_builder_vm,
+        uow_factory=_uow_factory,
+        config=config,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+    calendar_vm = CalendarViewModel(
+        query_uc=query_calendar_uc,
+        manage_events_uc=manage_calendar_events_uc,
+        import_ics_uc=import_ics_uc,
+        manage_capacity_uc=manage_daily_capacity_uc,
+        config=config,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+    tasks_vm = TasksViewModel(
+        manage_uc=manage_activities_uc,
+        generate_plan_uc=generate_plan_uc,
+        reorganize_plan_uc=reorganize_plan_uc,
+        export_pdf_uc=export_plan_pdf_uc,
+        calendar_vm=calendar_vm,
+        router=router,
+        config=config,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+
+    container = AppContainer(
+        paths=paths,
+        config_manager=config_manager,
+        config=config,
+        engine=engine,
+        session_factory=session_factory,
+        event_bus=event_bus,
+        qt_event_bridge=qt_event_bridge,
+        notifier=notifier,
+        credential_store=credential_store,
+        worker_pool=worker_pool,
+        theme_controller=theme_controller,
+        router=router,
+        shell_vm=shell_vm,
+        dashboard_vm=dashboard_vm,
+        settings_vm=settings_vm,
+        planner_import_vm=planner_import_vm,
+        planner_builder_vm=planner_builder_vm,
+        my_schedule_vm=my_schedule_vm,
+        calendar_vm=calendar_vm,
+        tasks_vm=tasks_vm,
+        import_offer_uc=import_offer_uc,
+        historical_match_uc=historical_match_uc,
+        validate_match_uc=validate_match_uc,
+        resolve_ambiguity_uc=resolve_ambiguity_uc,
+        generate_schedules_uc=generate_schedules_uc,
+        save_schedule_uc=save_schedule_uc,
+        edit_schedule_uc=edit_schedule_uc,
+        export_schedule_pdf_uc=export_schedule_pdf_uc,
+        manage_calendar_events_uc=manage_calendar_events_uc,
+        import_ics_uc=import_ics_uc,
+        manage_daily_capacity_uc=manage_daily_capacity_uc,
+        query_calendar_uc=query_calendar_uc,
+        manage_activities_uc=manage_activities_uc,
+        generate_plan_uc=generate_plan_uc,
+        reorganize_plan_uc=reorganize_plan_uc,
+        export_plan_pdf_uc=export_plan_pdf_uc,
+        ephemeral_root=ephemeral_root,
+    )
+    container_ref.append(container)
+    return container
+
+
+def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> None:
+    """Registra fuentes embebidas (estricto), rutas QML, inyecta ViewModels y carga Main.qml."""
+    load_embedded_fonts(container.paths.fonts_dir, strict=True)
+
+    qml_dir = container.paths.qml_dir
+    engine.addImportPath(str(qml_dir))
+    ctx = engine.rootContext()
+    ctx.setContextProperty("themeController", container.theme_controller)
+    ctx.setContextProperty("appRouter", container.router)
+    ctx.setContextProperty("appShell", container.shell_vm)
+    ctx.setContextProperty("dashboardVm", container.dashboard_vm)
+    ctx.setContextProperty("settingsVm", container.settings_vm)
+    ctx.setContextProperty("plannerImportVm", container.planner_import_vm)
+    ctx.setContextProperty("plannerBuilderVm", container.planner_builder_vm)
+    ctx.setContextProperty("myScheduleVm", container.my_schedule_vm)
+    ctx.setContextProperty("calendarVm", container.calendar_vm)
+    ctx.setContextProperty("tasksVm", container.tasks_vm)
+
+    main_qml = qml_dir / "Main.qml"
+    engine.load(str(main_qml))
+
+    if container.config_manager.recovery_warning:
+        container.notifier.notify(
+            "Configuración recuperada",
+            container.config_manager.recovery_warning,
+            NotificationLevel.WARNING,
+        )
+    if container.is_ephemeral:
+        container.notifier.notify(
+            "Modo desarrollador (sin persistencia)",
+            "Sesión efímera aislada: los cambios se descartarán al cerrar NEXORA.",
+            NotificationLevel.INFO,
+        )

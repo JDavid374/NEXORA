@@ -1,0 +1,38 @@
+# Entornos virtuales y compilados Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec
+
+# Testing, cobertura y cache de herramientas
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Bases de datos locales, respaldos y logs de desarrollo
+*.db
+*.db-wal
+*.db-shm
+*.bak
+*.log
+*.zip
+
+# Secretos y credenciales locales
+client_secret*.json
+.env
+.env.*
+
+# IDE / Sistema Operativo
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

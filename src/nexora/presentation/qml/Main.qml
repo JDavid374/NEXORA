@@ -1,0 +1,252 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+import themes 1.0
+import components 1.0
+import "pages"
+import "pages/planner"
+import "pages/tasks"
+import "pages/sync"
+import "pages/intelligence"
+import "pages/assisgo"
+import "pages/settings"
+
+Window {
+    id: rootWindow
+
+    title: appShell.windowTitle
+    minimumWidth: 1024
+    minimumHeight: 640
+    width: appShell.windowWidth
+    height: appShell.windowHeight
+    color: Theme.background
+    visible: true
+
+    property bool _geometryReady: false
+    property bool _centeredOnce: false
+
+    function centerOnMonitor() {
+        var availW = Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1440
+        var availH = Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 900
+        var targetW = Math.min(width, availW - 40)
+        var targetH = Math.min(height, availH - 40)
+        width = targetW
+        height = targetH
+        x = Math.round((availW - targetW) / 2)
+        y = Math.round((availH - targetH) / 2)
+        _centeredOnce = true
+    }
+
+    Timer {
+        id: geometryPersistTimer
+        interval: 150
+        repeat: false
+        onTriggered: rootWindow._commitGeometry()
+    }
+
+    function _commitGeometry() {
+        if (!_geometryReady)
+            return
+        var isMax = rootWindow.visibility === Window.Maximized || rootWindow.visibility === Window.FullScreen
+        appShell.updateWindowGeometry(rootWindow.x, rootWindow.y, rootWindow.width, rootWindow.height, isMax)
+    }
+
+    function persistCurrentGeometry() {
+        if (!_geometryReady)
+            return
+        geometryPersistTimer.restart()
+    }
+
+    Component.onCompleted: {
+        if (appShell.hasCustomPosition) {
+            x = appShell.windowX
+            y = appShell.windowY
+            _centeredOnce = true
+        } else {
+            centerOnMonitor()
+        }
+        if (appShell.windowMaximized) {
+            visibility = Window.Maximized
+        }
+        _geometryReady = true
+        loadModule(appRouter.currentModule)
+    }
+
+    onVisibilityChanged: function(vis) {
+        if (!_geometryReady)
+            return
+        // Al restaurar desde maximizado por primera vez sin posicion guardada, centrar en el monitor
+        if (vis === Window.Windowed && !appShell.hasCustomPosition && !_centeredOnce) {
+            centerOnMonitor()
+        }
+        persistCurrentGeometry()
+    }
+
+    onXChanged: persistCurrentGeometry()
+    onYChanged: persistCurrentGeometry()
+    onWidthChanged: {
+        persistCurrentGeometry()
+        if (width < 1260 && !appShell.sidebarCollapsed) {
+            appShell.setSidebarCollapsed(true)
+        }
+    }
+    onHeightChanged: persistCurrentGeometry()
+
+    // Window listener: intercepta la X de Windows y Alt+F4 para mostrar el mismo dialogo de salida
+    onClosing: function(close) {
+        if (!exitDialog.forceClosing) {
+            close.accepted = false
+            exitDialog.requestExit()
+        }
+    }
+
+    // Atajos de teclado globales
+    Shortcut { sequence: "Ctrl+1"; onActivated: appRouter.navigate("dashboard") }
+    Shortcut { sequence: "Ctrl+2"; onActivated: appRouter.navigate("planner") }
+    Shortcut { sequence: "Ctrl+3"; onActivated: appRouter.navigate("tasks") }
+    Shortcut { sequence: "Ctrl+4"; onActivated: appRouter.navigate("sync") }
+    Shortcut { sequence: "Ctrl+5"; onActivated: appRouter.navigate("intelligence") }
+    Shortcut { sequence: "Ctrl+,"; onActivated: appRouter.navigate("settings") }
+    Shortcut { sequence: "Ctrl+J"; onActivated: appShell.toggleAssisGoDrawer() }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !exitDialog.isOpen
+        onActivated: {
+            if (appShell.assisgoDrawerOpen) {
+                appShell.toggleAssisGoDrawer()
+            } else {
+                exitDialog.requestExit()
+            }
+        }
+    }
+
+    function moduleComponentFor(moduleId) {
+        if (moduleId === "planner") return plannerComp
+        if (moduleId === "tasks") return tasksComp
+        if (moduleId === "sync") return syncComp
+        if (moduleId === "intelligence") return intelligenceComp
+        if (moduleId === "settings") return settingsComp
+        return dashboardComp
+    }
+
+    function loadModule(moduleId) {
+        var comp = moduleComponentFor(moduleId)
+        if (contentStack.depth === 0) {
+            contentStack.push(comp)
+        } else {
+            contentStack.replace(comp)
+        }
+    }
+
+    Connections {
+        target: appRouter
+        function onCurrentModuleChanged() {
+            rootWindow.loadModule(appRouter.currentModule)
+        }
+    }
+
+    Connections {
+        target: appShell
+        function onToastRequested(title, message, level) {
+            toastHost.enqueue(title, message, level)
+        }
+    }
+
+    Component { id: dashboardComp; DashboardPage {} }
+    Component { id: plannerComp; PlannerShellPage {} }
+    Component { id: tasksComp; TasksShellPage {} }
+    Component { id: syncComp; SyncShellPage {} }
+    Component { id: intelligenceComp; IntelligenceShellPage {} }
+    Component { id: settingsComp; SettingsPage {} }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        NexoraSidebar {
+            Layout.fillHeight: true
+            collapsed: appShell.sidebarCollapsed
+            currentModule: appRouter.currentModule
+            logoUrl: appShell.brandingLogoUrl
+            iconUrl: appShell.brandingIconUrl
+            onModuleSelected: function(moduleId) { appRouter.navigate(moduleId) }
+            onToggleCollapseRequested: appShell.toggleSidebar()
+            onExitRequested: exitDialog.requestExit()
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            NexoraTopBar {
+                Layout.fillWidth: true
+                moduleTitle: appRouter.currentTitle
+                dateText: appShell.todayFormatted
+                themeMode: themeController.themeMode
+                onThemeModeCycleRequested: {
+                    if (themeController.themeMode === "system") themeController.setThemeMode("light")
+                    else if (themeController.themeMode === "light") themeController.setThemeMode("dark")
+                    else themeController.setThemeMode("system")
+                }
+                onAssisgoToggleRequested: appShell.toggleAssisGoDrawer()
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                StackView {
+                    id: contentStack
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+
+                    replaceExit: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Math.round(Motion.moduleTransition * 0.45); easing.type: Easing.InCubic }
+                            NumberAnimation { property: "y"; from: 0; to: -10; duration: Math.round(Motion.moduleTransition * 0.45); easing.type: Easing.InCubic }
+                        }
+                    }
+                    replaceEnter: Transition {
+                        SequentialAnimation {
+                            PropertyAction { property: "opacity"; value: 0.0 }
+                            PauseAnimation { duration: Math.round(Motion.moduleTransition * 0.45) }
+                            ParallelAnimation {
+                                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Motion.moduleTransition; easing.type: Easing.OutCubic }
+                                NumberAnimation { property: "y"; from: 18; to: 0; duration: Motion.moduleTransition; easing.type: Easing.OutCubic }
+                            }
+                        }
+                    }
+                }
+
+                AssisGoDrawer {
+                    Layout.fillHeight: true
+                    expanded: appShell.assisgoDrawerOpen
+                    onCloseRequested: appShell.toggleAssisGoDrawer()
+                }
+            }
+        }
+    }
+
+    // Tarjeta rectangular flotante arriba a la derecha (0.5s EaseIn ↓ + 2.0s + 0.5s EaseOut ↑)
+    NexoraToastHost {
+        id: toastHost
+    }
+
+    // Cuadro modal global de carga animada
+    NexoraLoadingModal {
+        id: loadingModal
+        visible: appShell.loadingVisible
+        message: appShell.loadingMessage
+        progress: appShell.loadingProgress
+    }
+
+    // Dialogo de confirmacion de salida + cierre controlado de 1 segundo
+    NexoraExitDialog {
+        id: exitDialog
+        onConfirmedShutdown: appShell.prepareShutdown()
+    }
+}
