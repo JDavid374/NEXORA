@@ -53,3 +53,53 @@ class InMemoryCredentialStore:
 
     def delete_secret(self, key: str) -> None:
         self._secrets.pop(key, None)
+
+
+class HybridEphemeralCredentialStore(InMemoryCredentialStore):
+    """Almacen segmentado para `--dev-ephemeral` (Seccion 4.12.4):
+
+    - Las API Keys de IA (`ai.cloud.*`) se leen y escriben en el `keyring` real del SO (DPAPI)
+      para conservar la IA configurada sin filtrar secretos en archivos temporales.
+    - Las demas credenciales (p. ej. Sync de prueba) permanecen 100% en memoria efimera.
+    """
+
+    def __init__(
+        self,
+        persistent_store: KeyringCredentialStore | InMemoryCredentialStore | None = None,
+        ephemeral_store: InMemoryCredentialStore | None = None,
+        *,
+        persistent_prefixes: tuple[str, ...] = ("ai.cloud.",),
+    ) -> None:
+        super().__init__()
+        self._persistent = persistent_store or KeyringCredentialStore()
+        self._ephemeral = ephemeral_store or InMemoryCredentialStore()
+        self._persistent_prefixes = persistent_prefixes
+
+    def _is_persistent_key(self, key: str) -> bool:
+        return any(key.startswith(prefix) for prefix in self._persistent_prefixes)
+
+    def set_secret(self, key: str, value: str) -> None:
+        if self._is_persistent_key(key):
+            self._persistent.set_secret(key, value)
+        else:
+            self._ephemeral.set_secret(key, value)
+
+    def get_secret(self, key: str) -> str | None:
+        if self._is_persistent_key(key):
+            return self._persistent.get_secret(key)
+        return self._ephemeral.get_secret(key)
+
+    def delete_secret(self, key: str) -> None:
+        if self._is_persistent_key(key):
+            self._persistent.delete_secret(key)
+        else:
+            self._ephemeral.delete_secret(key)
+
+
+def mask_secret_preview(secret: str | None) -> str:
+    """Genera mascara write-only segura ('Configurada (••••1234)') sin exponer la clave real."""
+    if not secret or not secret.strip():
+        return "Sin configurar"
+    clean = secret.strip()
+    suffix = clean[-4:] if len(clean) >= 8 else "••••"
+    return f"Configurada (••••{suffix})"

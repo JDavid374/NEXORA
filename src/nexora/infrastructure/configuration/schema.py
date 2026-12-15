@@ -8,8 +8,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nexora.domain.enums.domain_enums import (
-    AIProviderType,
+    AIMode,
+    CloudAIProvider,
     GroupZone,
+    LocalRamProfile,
     ModuleId,
     SyncConflictPolicy,
     TaskCategory,
@@ -241,6 +243,10 @@ class NotificationsConfig(_StrictSection):
     deadline_reminders_enabled: bool = True
     deadline_advance_hours: int = Field(default=24, ge=1, le=168)
     desktop_sound_enabled: bool = True
+    minimize_to_tray_on_close: bool = True
+    desktop_reminders_enabled: bool = True
+    reminder_lead_minutes: int = Field(default=15, ge=1, le=120)
+    notifications_paused: bool = False
 
 
 class SyncConfig(_StrictSection):
@@ -256,14 +262,73 @@ class SyncConfig(_StrictSection):
 
 
 class IntelligenceConfig(_StrictSection):
-    ai_enabled: bool = False
-    provider: AIProviderType = AIProviderType.OPENAI_COMPATIBLE
-    model: str = "gpt-4o-mini"
-    base_url: str | None = None
+    """Configuracion consolidada de Intelligence e IA (3 modos mutuamente excluyentes)."""
+
+    mode: AIMode = AIMode.DISABLED
+    usage_notice_acknowledged: bool = False
+    local_ram_profile: LocalRamProfile = LocalRamProfile.AUTO
+    local_idle_shutdown_seconds: int = Field(default=180, ge=30, le=3600)
+    cloud_provider: CloudAIProvider = CloudAIProvider.GEMINI
+    cloud_connection_name: str = ""
+    cloud_model: str = "gemini-2.5-flash"
+    cloud_custom_base_url: str | None = None
+    custom_system_prompt: str = Field(default="", max_length=4000)
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     monthly_token_limit: int = Field(default=500_000, ge=1_000, le=50_000_000)
     proactive_recommendations_enabled: bool = True
     assisgo_require_write_confirmation: bool = True
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self.mode != AIMode.DISABLED
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_intelligence_fields(cls, data: object) -> object:
+        """Migra de forma transparente claves heredadas de Fase 0 (ai_enabled/provider/model/base_url)."""
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        legacy_enabled = cleaned.pop("ai_enabled", None)
+        legacy_provider = cleaned.pop("provider", None)
+        legacy_model = cleaned.pop("model", None)
+        legacy_base_url = cleaned.pop("base_url", None)
+
+        if "mode" not in cleaned and legacy_enabled is not None:
+            cleaned["mode"] = AIMode.CLOUD.value if bool(legacy_enabled) else AIMode.DISABLED.value
+        if "cloud_provider" not in cleaned and legacy_provider is not None:
+            lp = str(legacy_provider).strip().lower()
+            if lp == "gemini":
+                cleaned["cloud_provider"] = CloudAIProvider.GEMINI.value
+            elif lp in {"openai", "groq", "openrouter", "custom"}:
+                cleaned["cloud_provider"] = lp
+            else:
+                cleaned["cloud_provider"] = CloudAIProvider.CUSTOM.value if legacy_base_url else CloudAIProvider.OPENAI.value
+        if "cloud_model" not in cleaned and isinstance(legacy_model, str) and legacy_model.strip():
+            cleaned["cloud_model"] = legacy_model.strip()
+        if "cloud_custom_base_url" not in cleaned and legacy_base_url is not None:
+            cleaned["cloud_custom_base_url"] = legacy_base_url
+        return cleaned
+
+    @field_validator("cloud_custom_base_url")
+    @classmethod
+    def validate_custom_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip().rstrip("/")
+        if not clean:
+            return None
+        low = clean.lower()
+        is_local = low.startswith("http://127.0.0.1") or low.startswith("http://localhost")
+        if not (low.startswith("https://") or is_local):
+            raise ValueError(
+                "La URL personalizada debe usar https:// (http:// solo está permitido para 127.0.0.1/localhost)."
+            )
+        if "?" in clean:
+            raise ValueError(
+                "La URL base de IA no debe incluir parámetros query (?key= prohibido por seguridad)."
+            )
+        return clean
 
 
 class NexoraConfig(_StrictSection):

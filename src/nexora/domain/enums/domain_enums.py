@@ -211,3 +211,54 @@ class StateChangeOrigin(StrEnum):
     AUTOMATICO = "automatico"
     REPLANIFICACION = "replanificacion"
     ASSISGO = "assisgo"
+
+
+class AIMode(StrEnum):
+    """Selector unico mutuamente excluyente de modo IA (Seccion 4.12.4)."""
+
+    DISABLED = "disabled"
+    LOCAL_SIDECAR = "local_sidecar"
+    CLOUD = "cloud"
+
+
+class LocalRamProfile(StrEnum):
+    """Perfil de RAM para el sidecar local llama-server.exe (Qwen 2.5 GGUF)."""
+
+    AUTO = "auto"
+    ECO = "eco"
+    STANDARD = "standard"
+
+
+class CloudAIProvider(StrEnum):
+    """Proveedores nube soportados por el adaptador unificado OpenAI-compatible."""
+
+    GEMINI = "gemini"
+    OPENAI = "openai"
+    GROQ = "groq"
+    OPENROUTER = "openrouter"
+    CUSTOM = "custom"
+
+
+class RecommendationStatus(StrEnum):
+    ACTIVA = "activa"
+    APLICADA = "aplicada"
+    DESCARTADA = "descartada"
+    EXPIRADA = "expirada"
+
+
+class RecommendationCategory(StrEnum):
+    ENTREGAS_PROXIMAS = "entregas_proximas"
+    ACUMULACION_CRITICA = "acumulacion_critica"
+    JORNADAS_ATRASADAS = "jornadas_atrasadas"
+    SOBRECARGA_DIARIA = "sobrecarga_diaria"
+    BLOQUES_LIBRES = "bloques_libres"
+    SIN_PLAN = "sin_plan"
+    CONFLICTOS_HORARIO = "conflictos_horario"
+    REORGANIZAR_PLAN = "reorganizar_plan"
+
+
+class RecommendationPriority(StrEnum):
+    BAJA = "baja"
+    MEDIA = "media"
+    ALTA = "alta"
+    CRITICA = "critica"

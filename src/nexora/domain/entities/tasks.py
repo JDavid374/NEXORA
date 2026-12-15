@@ -235,6 +235,13 @@ class VersionPlan:
     def esfuerzo_sin_horario_min(self) -> int:
         return sum(j.esfuerzo_sin_horario_min for j in self.jornadas)
 
+    @property
+    def progreso_porcentaje(self) -> float:
+        if not self.jornadas:
+            return 0.0
+        done = sum(1 for j in self.jornadas if j.estado == JourneyStatus.COMPLETADA)
+        return round((done / len(self.jornadas)) * 100.0, 1)
+
 
 @dataclass(frozen=True, slots=True)
 class PlanDesarrollo:
@@ -244,6 +251,16 @@ class PlanDesarrollo:
     version_vigente_id: int | None
     origen_generacion: PlanGenerationOrigin = PlanGenerationOrigin.PLANTILLA
     versiones: tuple[VersionPlan, ...] = ()
+
+    @property
+    def active_version(self) -> VersionPlan | None:
+        if not self.versiones:
+            return None
+        if self.version_vigente_id is not None:
+            matched = next((v for v in self.versiones if v.id == self.version_vigente_id), None)
+            if matched is not None:
+                return matched
+        return self.versiones[-1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +296,19 @@ class Actividad:
     def tiempo_global_sin_jornada_min(self) -> int:
         """Minutos registrados directamente sobre la actividad (sin jornada asignada — A5-02)."""
         return sum(int(r.minutos) for r in self.registros_tiempo if r.jornada_id is None)
+
+    @property
+    def progreso_porcentaje(self) -> float:
+        """Porcentaje de avance real basado en jornadas/instrucciones o estado de cierre."""
+        if self.estado == TaskStatus.COMPLETED:
+            return 100.0
+        active_ver = self.plan.active_version if self.plan is not None else None
+        if active_ver is not None:
+            return active_ver.progreso_porcentaje
+        if self.subtareas:
+            done = sum(1 for st in self.subtareas if st.completada)
+            return round((done / len(self.subtareas)) * 100.0, 1)
+        return 0.0
 
     def overdue_status(
         self,

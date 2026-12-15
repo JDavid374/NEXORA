@@ -61,12 +61,29 @@ Rectangle {
 
         NexoraCard {
             Layout.fillWidth: true
-            title: "Preparado para Fase 7"
-            subtitle: "Incluirá indicador animado de «Pensando…», respuesta progresiva en tiempo real y tarjetas de confirmación explícita antes de cada cambio."
+            title: intelligenceVm.aiEnabled ? "Motor IA listo para Fase 7" : "IA desactivada actualmente"
+            subtitle: intelligenceVm.aiEnabled
+                      ? "Tu motor de IA (" + (intelligenceVm.aiMode === "cloud" ? intelligenceVm.cloudProvider.toUpperCase() : "Local llama.cpp") + ") ya está disponible para Tasks e Intelligence. El chat conversacional completo llegará en Fase 7."
+                      : "Para activar generación inteligente en Tasks y preparar AssisGo, elige IA Local (1 clic) o IA en la Nube en Configuración."
 
-            NexoraBadge {
-                text: "Post-MVP v1.3 · Fase 7"
-                tone: Theme.assisgoAccent
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                NexoraBadge {
+                    text: intelligenceVm.aiEnabled ? "Motor IA activo" : "Modo determinista"
+                    tone: intelligenceVm.aiEnabled ? Theme.intelligenceAccent : Theme.info
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            NexoraButton {
+                Layout.fillWidth: true
+                text: intelligenceVm.aiEnabled ? "Gestionar motor IA en Ajustes" : "Configurar IA en Ajustes →"
+                variant: intelligenceVm.aiEnabled ? "secondary" : "primary"
+                onClicked: {
+                    drawer.closeRequested()
+                    intelligenceVm.openAiSettings()
+                }
             }
         }
 

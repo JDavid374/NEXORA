@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from nexora.application.dto.tasks_dto import GeneratePlanCommand, PlanOperationResult
+from nexora.application.ports.ai_provider_port import AIServicePort, DocumentCondenserPort
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.application.use_cases.calendar.manage_calendar_events import CALENDAR_UPDATED_EVENT
@@ -18,9 +20,17 @@ from nexora.application.use_cases.calendar.query_calendar_availability import (
 from nexora.application.use_cases.tasks.manage_activities import TASKS_UPDATED_EVENT
 from nexora.domain.entities.calendar import DailyLoadWarning, EventoCalendario, SlotProposal
 from nexora.domain.entities.schedule import CandidateGroup, GroupOverride
+from nexora.domain.entities.tasks import (
+    AdjuntoActividad,
+    PlanDraft,
+    PlanDraftJourney,
+    PlanDraftStage,
+)
 from nexora.domain.enums.domain_enums import (
+    AIMode,
     CalendarEventType,
     JourneyStatus,
+    PlanGenerationOrigin,
     ScheduleStatus,
     StateChangeOrigin,
     TaskStatus,
@@ -202,22 +212,121 @@ def _compact_stages_and_journeys(
 
 
 class GenerateDevelopmentPlanUseCase:
-    """Genera un PlanDesarrollo SIGA determinista (offline) y agenda sus SesionTrabajo en Planner."""
+    """Genera un PlanDesarrollo SIGA (determinista u opt-in IA) y agenda sus SesionTrabajo."""
 
     def __init__(
         self,
         uow_factory: Callable[[], UnitOfWorkPort],
         event_bus: EventBus,
+        *,
+        ai_service: AIServicePort | None = None,
+        document_condenser: DocumentCondenserPort | None = None,
+        attachment_resolver: Callable[[AdjuntoActividad], Path | None] | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._event_bus = event_bus
         self._templates = DeterministicPlanTemplateService()
+        self._ai_service = ai_service
+        self._document_condenser = document_condenser
+        self._attachment_resolver = attachment_resolver
+
+    def _build_condensed_attachments_context(
+        self,
+        attachments: tuple[AdjuntoActividad, ...],
+        *,
+        override_text: str,
+        max_chars: int,
+    ) -> str:
+        if override_text.strip():
+            return override_text.strip()[:max_chars]
+        if not attachments or self._document_condenser is None or self._attachment_resolver is None:
+            return ""
+        chunks: list[str] = []
+        usable_atts = attachments[:2]
+        per_att_budget = max(500, max_chars // max(1, len(usable_atts)))
+        for att in usable_atts:
+            resolved = self._attachment_resolver(att)
+            if resolved is None or not resolved.exists():
+                continue
+            condensed = self._document_condenser.condense_document_for_ai(
+                resolved,
+                max_chars=per_att_budget,
+            )
+            if condensed:
+                chunks.append(condensed)
+        return "\n\n".join(chunks)[:max_chars]
 
     def execute(self, cmd: GeneratePlanCommand) -> PlanOperationResult:
         tz = ZoneInfo(cmd.daily_load.timezone_name)
         now_local = datetime.now(tz)
         today = cmd.reference_today or now_local.date()
         min_start_dt: datetime | None = now_local if cmd.reference_today is None else None
+
+        # Si el usuario marco opt-in IA, consultamos IA ANTES de abrir la transaccion de escritura SQLite
+        ai_draft: PlanDraft | None = None
+        ai_used = False
+        ai_notes = ""
+        if cmd.use_ai and self._ai_service is not None:
+            with self._uow_factory() as read_uow:
+                act_preview = read_uow.tasks_repo.get_activity(cmd.actividad_id)
+                if act_preview is None:
+                    raise PersistenceError(f"Actividad #{cmd.actividad_id} no encontrada.")
+            global_preview = int(act_preview.tiempo_global_sin_jornada_min)
+            target_preview = max(15, int(act_preview.tiempo_estimado_min) - global_preview)
+            doc_budget = 2200 if self._ai_service.mode == AIMode.LOCAL_SIDECAR else 4500
+            condensed_doc = self._build_condensed_attachments_context(
+                act_preview.adjuntos,
+                override_text=cmd.attachment_context_text,
+                max_chars=doc_budget,
+            )
+            proposal, ai_warn = self._ai_service.propose_development_plan(
+                nombre=act_preview.nombre,
+                categoria=act_preview.categoria,
+                descripcion=act_preview.notas,
+                objetivos=act_preview.objetivos,
+                tiempo_estimado_min=target_preview,
+                texto_adjunto=condensed_doc,
+            )
+            if proposal is not None:
+                st_list: list[PlanDraftStage] = []
+                j_list: list[PlanDraftJourney] = []
+                j_ord = 1
+                for st_ord, st in enumerate(proposal.etapas, start=1):
+                    st_list.append(
+                        PlanDraftStage(
+                            orden=st_ord,
+                            titulo=st.titulo,
+                            descripcion=st.descripcion,
+                            resultado_esperado=st.resultado_esperado,
+                        )
+                    )
+                    for j_prop in st.jornadas:
+                        j_list.append(
+                            PlanDraftJourney(
+                                etapa_orden=st_ord,
+                                orden=j_ord,
+                                titulo=j_prop.titulo,
+                                duracion_estimada_min=max(30, int(j_prop.duracion_estimada_min)),
+                                resultado_esperado=j_prop.resultado_esperado,
+                                instrucciones=j_prop.instrucciones or ("Completar jornada planificada.",),
+                            )
+                        )
+                        j_ord += 1
+                if st_list and j_list:
+                    ai_draft = PlanDraft(
+                        objetivo_general=proposal.objetivo_general,
+                        etapas=tuple(st_list),
+                        jornadas=tuple(j_list),
+                        origen=PlanGenerationOrigin.IA,
+                    )
+                    ai_used = True
+                    ai_notes = (
+                        f"Plan estructurado con IA ({proposal.complejidad}, "
+                        f"{proposal.minutos_estimados} min, {proposal.tokens_usados} tokens). "
+                        "Horarios asignados deterministicamente por LoadBalancer."
+                    )
+            elif ai_warn:
+                ai_notes = ai_warn
 
         with self._uow_factory() as uow:
             act = uow.tasks_repo.get_activity(cmd.actividad_id)
@@ -233,14 +342,17 @@ class GenerateDevelopmentPlanUseCase:
 
             global_executed_min = int(act.tiempo_global_sin_jornada_min)
             effective_target_min = max(15, int(act.tiempo_estimado_min) - global_executed_min)
-            draft = self._templates.build_draft(
-                nombre_actividad=act.nombre,
-                objetivos=act.objetivos,
-                categoria=act.categoria,
-                tiempo_estimado_min=effective_target_min,
-                max_session_minutes=cmd.daily_load.max_session_minutes,
-                preferred_session_minutes=act.duracion_sesion_preferida_min,
-            )
+            if ai_draft is not None:
+                draft = ai_draft
+            else:
+                draft = self._templates.build_draft(
+                    nombre_actividad=act.nombre,
+                    objetivos=act.objetivos,
+                    categoria=act.categoria,
+                    tiempo_estimado_min=effective_target_min,
+                    max_session_minutes=cmd.daily_load.max_session_minutes,
+                    preferred_session_minutes=act.duracion_sesion_preferida_min,
+                )
 
             # Cargar horario activo + eventos + capacidades para consultar AvailabilityEngine
             schedules = uow.schedule_repo.list_schedules()
@@ -426,11 +538,16 @@ class GenerateDevelopmentPlanUseCase:
                     }
                 )
 
+            effective_motivo = (
+                "Plan inicial estructurado con IA (horarios deterministas)"
+                if ai_used and cmd.motivo_cambio == "Plan inicial determinista (SIGA)"
+                else cmd.motivo_cambio
+            )
             plan, version = uow.tasks_repo.create_or_add_plan_version(
                 actividad_id=act.id or cmd.actividad_id,
                 objetivo_general=draft.objetivo_general,
                 origen_generacion=draft.origen,
-                motivo_cambio=cmd.motivo_cambio,
+                motivo_cambio=effective_motivo,
                 margen_aplicado_dias=margin_res.margen_seguridad_dias,
                 fecha_meta_planificacion=margin_res.fecha_meta_planificacion,
                 version_origen_id=(act.plan.version_vigente_id if act.plan else None),
@@ -512,4 +629,6 @@ class GenerateDevelopmentPlanUseCase:
             esfuerzo_ejecutado_min=version.esfuerzo_ejecutado_min,
             esfuerzo_pendiente_min=version.esfuerzo_pendiente_min,
             esfuerzo_sin_horario_min=version.esfuerzo_sin_horario_min,
+            ai_used=ai_used,
+            ai_notes=ai_notes,
         )

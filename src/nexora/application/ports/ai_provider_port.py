@@ -1,0 +1,300 @@
+"""Puertos, presets de proveedores y esquemas Pydantic estrictos para IA desacoplada (Fase 5)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol, TypeVar
+
+from pydantic import BaseModel, Field
+
+from nexora.domain.entities.intelligence import (
+    AIConnectionTestResult,
+    AIPlanProposal,
+    AIReplanSuggestion,
+    AIWorkloadEstimate,
+    Recomendacion,
+)
+from nexora.domain.enums.domain_enums import AIMode, CloudAIProvider, TaskCategory
+
+TModel = TypeVar("TModel", bound=BaseModel)
+
+
+DEFAULT_NEXORA_SYSTEM_PROMPT: str = (
+    "Eres AssisGo, el asistente inteligente integrado en NEXORA. Habla con naturalidad, cercanía, "
+    "claridad y criterio práctico; evita tecnicismos innecesarios y respuestas extensas.\n"
+    "Principios obligatorios:\n"
+    "1. Ejecuta únicamente la tarea académica o de planificación solicitada sin inventar "
+    "datos, fechas, asignaturas ni cifras que no existan en el contexto entregado.\n"
+    "2. Si un campo del contexto está vacío o no fue indicado, considéralo no planteado "
+    "y nunca lo supongas.\n"
+    "3. Nunca asignes fechas ni horas de calendario arbitrariamente: el motor determinista "
+    "de NEXORA calcula y valida siempre la disponibilidad y los bloques horarios.\n"
+    "4. Cuando finalices la acción o entrega estructurada, cierra de forma directa y "
+    "concisa, sin preguntas innecesarias ni frases de relleno."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CloudProviderPreset:
+    """Preset oficial preconfigurado para UX corta estilo Make.com."""
+
+    provider: CloudAIProvider
+    label: str
+    base_url: str
+    default_model: str
+    recommended_models: tuple[str, ...]
+    verify_path: str
+    extra_headers: tuple[tuple[str, str], ...] = ()
+    docs_hint: str = ""
+
+
+CLOUD_PROVIDER_PRESETS: dict[CloudAIProvider, CloudProviderPreset] = {
+    CloudAIProvider.GEMINI: CloudProviderPreset(
+        provider=CloudAIProvider.GEMINI,
+        label="Google Gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        default_model="gemini-2.5-flash",
+        recommended_models=(
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ),
+        verify_path="/models",
+        docs_hint="API Key de Google AI Studio (gratuita o de pago).",
+    ),
+    CloudAIProvider.OPENAI: CloudProviderPreset(
+        provider=CloudAIProvider.OPENAI,
+        label="OpenAI",
+        base_url="https://api.openai.com/v1",
+        default_model="gpt-4o-mini",
+        recommended_models=(
+            "gpt-4o-mini",
+            "gpt-4.1-mini",
+            "gpt-4.1",
+            "gpt-4o",
+            "o4-mini",
+        ),
+        verify_path="/models",
+        docs_hint="API Key de platform.openai.com (sk-...).",
+    ),
+    CloudAIProvider.GROQ: CloudProviderPreset(
+        provider=CloudAIProvider.GROQ,
+        label="Groq",
+        base_url="https://api.groq.com/openai/v1",
+        default_model="llama-3.3-70b-versatile",
+        recommended_models=(
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+        ),
+        verify_path="/models",
+        docs_hint="API Key de console.groq.com (gsk_...).",
+    ),
+    CloudAIProvider.OPENROUTER: CloudProviderPreset(
+        provider=CloudAIProvider.OPENROUTER,
+        label="OpenRouter",
+        base_url="https://openrouter.ai/api/v1",
+        default_model="openai/gpt-4o-mini",
+        recommended_models=(
+            "openai/gpt-4o-mini",
+            "google/gemini-2.5-flash",
+            "anthropic/claude-3.5-haiku",
+            "meta-llama/llama-3.3-70b-instruct",
+            "deepseek/deepseek-chat-v3-0324",
+            "openrouter/auto",
+        ),
+        verify_path="/key",
+        extra_headers=(("X-OpenRouter-Title", "NEXORA"),),
+        docs_hint="API Key de openrouter.ai (sk-or-v1-...). Verificación 0-token via GET /key.",
+    ),
+    CloudAIProvider.CUSTOM: CloudProviderPreset(
+        provider=CloudAIProvider.CUSTOM,
+        label="Personalizado (OpenAI-compatible)",
+        base_url="",
+        default_model="",
+        recommended_models=(),
+        verify_path="/models",
+        docs_hint="Endpoint HTTPS compatible con /chat/completions y /models.",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class AIProviderCallConfig:
+    """Configuracion en memoria para ejecutar una llamada HTTP al adaptador IA."""
+
+    mode: AIMode
+    provider_id: str
+    base_url: str
+    model: str
+    api_key: str = ""
+    verify_path: str = "/models"
+    extra_headers: tuple[tuple[str, str], ...] = ()
+    temperature: float = 0.2
+    timeout_seconds: float = 25.0
+
+
+@dataclass(frozen=True, slots=True)
+class AITokenAccounting:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+# --- Esquemas Pydantic estrictos de salida estructurada ---
+
+
+class AIWorkloadEstimateSchema(BaseModel):
+    minutos_estimados: int = Field(ge=30, le=2400)
+    complejidad: str = Field(default="media", pattern="^(baja|media|alta)$")
+    jornadas_sugeridas: int = Field(ge=1, le=14)
+    justificacion: str = Field(min_length=5, max_length=600)
+
+
+class AIJourneyProposalSchema(BaseModel):
+    titulo: str = Field(min_length=3, max_length=160)
+    duracion_estimada_min: int = Field(ge=30, le=360)
+    resultado_esperado: str = Field(default="", max_length=300)
+    instrucciones: list[str] = Field(min_length=1, max_length=8)
+
+
+class AIStageProposalSchema(BaseModel):
+    titulo: str = Field(min_length=3, max_length=140)
+    descripcion: str = Field(default="", max_length=360)
+    resultado_esperado: str = Field(default="", max_length=300)
+    jornadas: list[AIJourneyProposalSchema] = Field(min_length=1, max_length=6)
+
+
+class AIPlanProposalSchema(BaseModel):
+    objetivo_general: str = Field(min_length=5, max_length=400)
+    minutos_estimados: int = Field(ge=30, le=2400)
+    complejidad: str = Field(default="media", pattern="^(baja|media|alta)$")
+    etapas: list[AIStageProposalSchema] = Field(min_length=1, max_length=6)
+
+
+class AIReplanSuggestionSchema(BaseModel):
+    resumen_diagnostico: str = Field(min_length=5, max_length=500)
+    acciones_sugeridas: list[str] = Field(min_length=1, max_length=6)
+
+
+class AIRecommendationRewriteItemSchema(BaseModel):
+    clave_dedup: str = Field(min_length=2, max_length=160)
+    explicacion: str = Field(min_length=10, max_length=420)
+    accion_sugerida: str = Field(min_length=4, max_length=180)
+
+
+class AIRecommendationRewriteBatchSchema(BaseModel):
+    recomendaciones: list[AIRecommendationRewriteItemSchema] = Field(default_factory=list)
+
+
+class AIProviderPort(Protocol):
+    """Puerto unico desacoplado de IA (Local Sidecar y Cloud OpenAI-compatible)."""
+
+    def test_connection(self, config: AIProviderCallConfig) -> AIConnectionTestResult: ...
+
+    def chat_structured(
+        self,
+        config: AIProviderCallConfig,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: type[TModel],
+        max_tokens: int = 900,
+    ) -> tuple[TModel, AITokenAccounting]: ...
+
+    def chat_text(
+        self,
+        config: AIProviderCallConfig,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 500,
+    ) -> tuple[str, AITokenAccounting]: ...
+
+
+class DocumentCondenserPort(Protocol):
+    """Puerto para condensar adjuntos por capas (0 tokens) respetando presupuesto de caracteres."""
+
+    def condense_document_for_ai(self, path: Path, *, max_chars: int = 2200) -> str: ...
+
+    def condense_raw_text_for_ai(
+        self,
+        raw_text: str,
+        *,
+        max_chars: int = 2200,
+        source_name: str = "",
+    ) -> str: ...
+
+
+class AIServicePort(Protocol):
+    """Puerto de alto nivel de IA consumido por casos de uso de Application (Clean Architecture)."""
+
+    @property
+    def ai_enabled(self) -> bool: ...
+
+    @property
+    def mode(self) -> AIMode: ...
+
+    def estimate_workload(
+        self,
+        *,
+        nombre: str,
+        categoria: TaskCategory,
+        descripcion: str = "",
+        objetivos: str = "",
+        texto_adjunto: str = "",
+        use_ai: bool = True,
+    ) -> AIWorkloadEstimate: ...
+
+    def propose_development_plan(
+        self,
+        *,
+        nombre: str,
+        categoria: TaskCategory,
+        descripcion: str,
+        objetivos: str,
+        tiempo_estimado_min: int | None,
+        texto_adjunto: str = "",
+    ) -> tuple[AIPlanProposal | None, str | None]: ...
+
+    def suggest_replan(
+        self,
+        *,
+        nombre: str,
+        motivo: str,
+        pendientes_resumen: str,
+        minutos_pendientes: int,
+    ) -> tuple[AIReplanSuggestion | None, str | None]: ...
+
+    def enrich_recommendations(
+        self,
+        recommendations: list[Recomendacion],
+    ) -> tuple[list[Recomendacion], str | None]: ...
+
+
+def resolve_cloud_preset(provider: CloudAIProvider | str) -> CloudProviderPreset:
+    if isinstance(provider, CloudAIProvider):
+        return CLOUD_PROVIDER_PRESETS[provider]
+    try:
+        enum_val = CloudAIProvider(str(provider).strip().lower())
+    except ValueError:
+        enum_val = CloudAIProvider.GEMINI
+    return CLOUD_PROVIDER_PRESETS[enum_val]
+
+
+def list_cloud_provider_presets() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": preset.provider.value,
+            "label": preset.label,
+            "baseUrl": preset.base_url,
+            "defaultModel": preset.default_model,
+            "recommendedModels": list(preset.recommended_models),
+            "verifyPath": preset.verify_path,
+            "docsHint": preset.docs_hint,
+        }
+        for preset in CLOUD_PROVIDER_PRESETS.values()
+    ]

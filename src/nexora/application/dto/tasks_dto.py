@@ -83,6 +83,8 @@ class GeneratePlanCommand:
     override_margin_days: int | None = None
     motivo_cambio: str = "Plan inicial determinista (SIGA)"
     reference_today: date | None = None
+    use_ai: bool = False
+    attachment_context_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +101,8 @@ class PlanOperationResult:
     esfuerzo_ejecutado_min: int = 0
     esfuerzo_pendiente_min: int = 0
     esfuerzo_sin_horario_min: int = 0
+    ai_used: bool = False
+    ai_notes: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +118,7 @@ class ReorganizePlanCommand:
     extra_logged_jornada_id: int | None = None
     extra_notes: str = ""
     reference_today: date | None = None
+    use_ai: bool = False
 
 
 @dataclass(frozen=True, slots=True)

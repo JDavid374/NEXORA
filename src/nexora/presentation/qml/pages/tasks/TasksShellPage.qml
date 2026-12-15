@@ -8,7 +8,11 @@ import components 1.0
 Item {
     id: root
 
-    property int detailTab: 0 // 0=Plan, 1=Subtareas/Notas, 2=Adjuntos, 3=Historial
+    property int detailTab: appRouter ? appRouter.getSubTab("tasks:detail") : 0 // 0=Plan, 1=Subtareas/Notas, 2=Adjuntos, 3=Historial
+    onDetailTabChanged: {
+        if (appRouter)
+            appRouter.setSubTab("tasks:detail", detailTab)
+    }
     property int editingActivityId: -1
     property string formAttachmentPath: ""
     property string pendingAttachMode: "copia_gestionada"
@@ -20,6 +24,23 @@ Item {
     property int deletingStageId: -1
     property string deletingStageTitle: ""
     property int deletingStageJourneysCount: 0
+    property var pendingAiCallback: null
+
+    function runWithAiNotice(callbackFn) {
+        if (intelligenceVm && intelligenceVm.aiEnabled && intelligenceVm.needsUsageNotice) {
+            root.pendingAiCallback = callbackFn
+            tasksAiNoticePopup.open()
+        } else {
+            callbackFn()
+        }
+    }
+
+    Connections {
+        target: tasksVm
+        function onAiEstimateReady(minutos, comp, justif) {
+            actEstMinField.text = String(minutos)
+        }
+    }
     readonly property bool viewingHistoricalPlanVersion: Boolean(
         tasksVm.selectedActivity.has_plan
         && tasksVm.selectedActivity.selected_plan_version
@@ -136,7 +157,7 @@ Item {
         actCatCombo.currentIndex = 0
         actPriCombo.currentIndex = 1
         actKeepAttachCheck.checked = false
-        actGenPlanCheck.checked = true
+        actPlanModeCombo.currentIndex = 0
         activityFormPopup.open()
     }
 
@@ -162,7 +183,7 @@ Item {
         }
         actSubjectCombo.currentIndex = sIdx
         actKeepAttachCheck.checked = false
-        actGenPlanCheck.checked = false
+        actPlanModeCombo.currentIndex = Math.max(0, actPlanModeCombo.planModeOptions.length - 1)
         activityFormPopup.open()
     }
 
@@ -183,7 +204,7 @@ Item {
             actPriCombo.currentIndex = 1
             actSubjectCombo.currentIndex = 0
             actKeepAttachCheck.checked = (root.formAttachmentPath.length > 0)
-            actGenPlanCheck.checked = true
+            actPlanModeCombo.currentIndex = 0
             activityFormPopup.open()
         }
     }
@@ -658,17 +679,35 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "Esta actividad aún no tiene un Plan de Desarrollo SIGA. Puedes generarlo deterministamente (100% offline) respetando tus clases y carga diaria."
+                                    text: "Esta actividad aún no tiene un Plan de Desarrollo SIGA. Puedes generarlo deterministamente (100% offline) o estructurarlo con IA si está configurada; los horarios siempre se asignan de forma determinista."
                                     font.family: Theme.fontBody
                                     font.pixelSize: 12
                                     color: Theme.textSecondary
                                     wrapMode: Text.WordWrap
                                 }
+                                NexoraCheckBox {
+                                    id: genPlanUseAiCheck
+                                    visible: intelligenceVm.aiEnabled
+                                    text: "Procesar / generar estructura del plan con IA"
+                                    checked: false
+                                }
                                 NexoraButton {
-                                    text: "Generar plan determinista (SIGA)"
+                                    text: (intelligenceVm.aiEnabled && genPlanUseAiCheck.checked)
+                                          ? "Generar plan con IA + horarios deterministas"
+                                          : "Generar plan determinista (SIGA)"
                                     variant: "primary"
                                     enabled: !tasksVm.busy
-                                    onClicked: tasksVm.generatePlan(tasksVm.selectedActivityId)
+                                    onClicked: {
+                                        var aid = tasksVm.selectedActivityId
+                                        var useAi = Boolean(intelligenceVm.aiEnabled && genPlanUseAiCheck.checked)
+                                        if (useAi) {
+                                            root.runWithAiNotice(function() {
+                                                tasksVm.generatePlanWithAi(aid, true)
+                                            })
+                                        } else {
+                                            tasksVm.generatePlan(aid)
+                                        }
+                                    }
                                 }
                             }
 
@@ -1541,7 +1580,7 @@ Item {
                 }
 
                 ColumnLayout {
-                    Layout.preferredWidth: 122
+                    Layout.preferredWidth: 165
                     spacing: 3
                     Text {
                         text: "Duración est. (min)"
@@ -1550,15 +1589,44 @@ Item {
                         font.weight: Font.DemiBold
                         color: Theme.textSecondary
                     }
-                    TextField {
-                        id: actEstMinField
+                    RowLayout {
                         Layout.fillWidth: true
-                        placeholderText: "Ej. 90"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 12
-                        color: Theme.textPrimary
-                        placeholderTextColor: Theme.textSecondary
-                        background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: parent.activeFocus ? Theme.focus : Theme.border }
+                        spacing: 4
+                        TextField {
+                            id: actEstMinField
+                            Layout.fillWidth: true
+                            placeholderText: "Ej. 90"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            color: Theme.textPrimary
+                            placeholderTextColor: Theme.textSecondary
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: parent.activeFocus ? Theme.focus : Theme.border }
+                        }
+                        NexoraButton {
+                            text: intelligenceVm.aiEnabled ? "IA" : "Est."
+                            variant: "secondary"
+                            implicitWidth: 46
+                            enabled: !tasksVm.busy && actNameField.text.trim().length > 0
+                            onClicked: {
+                                var useAi = Boolean(intelligenceVm.aiEnabled)
+                                var cat = root.formCategories[actCatCombo.currentIndex] || "taller"
+                                var runEst = function() {
+                                    tasksVm.estimateWorkloadWithFile(
+                                        actNameField.text,
+                                        cat,
+                                        actObjField.text,
+                                        actNotesField.text,
+                                        root.formAttachmentPath,
+                                        useAi
+                                    )
+                                }
+                                if (useAi) {
+                                    root.runWithAiNotice(runEst)
+                                } else {
+                                    runEst()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1573,17 +1641,68 @@ Item {
                     font.weight: Font.DemiBold
                     color: Theme.textSecondary
                 }
-                TextArea {
-                    id: actObjField
+                Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 68
-                    placeholderText: "Describe los objetivos o criterios de evaluación..."
-                    font.family: Theme.fontBody
-                    font.pixelSize: 12
-                    color: Theme.textPrimary
-                    placeholderTextColor: Theme.textSecondary
-                    wrapMode: TextArea.Wrap
-                    background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: parent.activeFocus ? Theme.focus : Theme.border }
+                    Layout.preferredHeight: 88
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceSecondary
+                    border.width: 1
+                    border.color: actObjField.activeFocus ? Theme.focus : Theme.border
+                    clip: true
+
+                    Flickable {
+                        id: actObjFlick
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        contentWidth: width
+                        contentHeight: Math.max(height, actObjField.implicitHeight)
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.VerticalFlick
+                        clip: true
+
+                        ScrollBar.vertical: ScrollBar {
+                            policy: actObjFlick.contentHeight > actObjFlick.height
+                                    ? ScrollBar.AsNeeded
+                                    : ScrollBar.AlwaysOff
+                        }
+
+                        WheelHandler {
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: function(event) {
+                                var maxY = Math.max(0, actObjFlick.contentHeight - actObjFlick.height)
+                                if (maxY <= 0) {
+                                    event.accepted = false
+                                    return
+                                }
+                                var step = (event.angleDelta.y / 120.0) * 24.0
+                                actObjFlick.contentY = Math.max(0, Math.min(maxY, actObjFlick.contentY - step))
+                                event.accepted = true
+                            }
+                        }
+
+                        TextArea {
+                            id: actObjField
+                            width: actObjFlick.width - 10
+                            height: Math.max(actObjFlick.height, implicitHeight)
+                            placeholderText: "Describe los objetivos o criterios de evaluación..."
+                            font.family: Theme.fontBody
+                            font.pixelSize: 12
+                            color: Theme.textPrimary
+                            placeholderTextColor: Theme.textSecondary
+                            wrapMode: TextArea.Wrap
+                            background: null
+                            onCursorRectangleChanged: {
+                                if (cursorRectangle.y < actObjFlick.contentY) {
+                                    actObjFlick.contentY = cursorRectangle.y
+                                } else if (cursorRectangle.y + cursorRectangle.height > actObjFlick.contentY + actObjFlick.height) {
+                                    actObjFlick.contentY = Math.min(
+                                        Math.max(0, actObjFlick.contentHeight - actObjFlick.height),
+                                        cursorRectangle.y + cursorRectangle.height - actObjFlick.height
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1615,11 +1734,72 @@ Item {
                 text: "Conservar archivo analizado como adjunto gestionado"
             }
 
-            NexoraCheckBox {
-                id: actGenPlanCheck
+            ColumnLayout {
                 visible: root.editingActivityId < 0
-                text: "Generar plan de desarrollo determinista y agendar sesiones al guardar"
-                checked: true
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: "Plan de desarrollo al guardar"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
+                }
+
+                NexoraComboBox {
+                    id: actPlanModeCombo
+                    Layout.fillWidth: true
+                    readonly property var planModeOptions: intelligenceVm.aiEnabled
+                        ? [
+                            { mode: "ai", label: "Generar plan de desarrollo con IA (horarios deterministas)" },
+                            { mode: "deterministic", label: "Generar plan determinista (offline, sin IA)" },
+                            { mode: "none", label: "No generar plan ahora (solo registrar actividad)" }
+                          ]
+                        : [
+                            { mode: "deterministic", label: "Generar plan determinista y agendar sesiones (offline)" },
+                            { mode: "none", label: "No generar plan ahora (solo registrar actividad)" }
+                          ]
+                    readonly property string selectedPlanMode: {
+                        var item = planModeOptions[currentIndex]
+                        return item ? item.mode : "deterministic"
+                    }
+                    model: planModeOptions
+                    textRole: "label"
+                }
+
+                // Mini aviso resaltado SIEMPRE visible en este pop-up cuando se selecciona generacion con IA
+                Rectangle {
+                    visible: intelligenceVm.aiEnabled && actPlanModeCombo.selectedPlanMode === "ai"
+                    Layout.fillWidth: true
+                    implicitHeight: aiPlanWarnRow.implicitHeight + 14
+                    radius: Theme.radiusSm
+                    color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.12)
+                    border.width: 1
+                    border.color: Theme.warning
+
+                    RowLayout {
+                        id: aiPlanWarnRow
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+
+                        Text {
+                            text: "⚠"
+                            font.pixelSize: 14
+                            color: Theme.warning
+                            Layout.alignment: Qt.AlignTop
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: intelligenceVm.usageNoticeMessage
+                            font.family: Theme.fontBody
+                            font.pixelSize: 11
+                            color: Theme.textPrimary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
             }
 
             RowLayout {
@@ -1653,7 +1833,7 @@ Item {
                                 actNotesField.text
                             )
                         } else {
-                            tasksVm.createActivity(
+                            tasksVm.createActivityWithPlanMode(
                                 actNameField.text,
                                 actObjField.text,
                                 subjId,
@@ -1665,7 +1845,8 @@ Item {
                                 actNotesField.text,
                                 actKeepAttachCheck.checked ? root.formAttachmentPath : "",
                                 "copia_gestionada",
-                                actGenPlanCheck.checked
+                                actPlanModeCombo.selectedPlanMode,
+                                root.formAttachmentPath
                             )
                         }
                         activityFormPopup.close()
@@ -2220,6 +2401,13 @@ Item {
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
             }
 
+            NexoraCheckBox {
+                id: reorgUseAiCheck
+                visible: intelligenceVm.aiEnabled
+                text: "Incluir diagnóstico y prioridades sugeridas por IA"
+                checked: false
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -2236,18 +2424,31 @@ Item {
                         var jItem = reorgJourneyCombo.journeyItems[reorgJourneyCombo.currentIndex] || { id: -1 }
                         var jIds = reorgQuickProgressBox.checkedJourneyIds.slice()
                         var iIds = reorgQuickProgressBox.checkedInstructionIds.slice()
+                        var aid = tasksVm.selectedActivityId
+                        var reasonTxt = reorgReasonField.text
+                        var extraMin = parseInt(reorgMinutesField.text) || 0
+                        var notesTxt = reorgNotesField.text
+                        var useAi = Boolean(intelligenceVm.aiEnabled && reorgUseAiCheck.checked)
                         reorgQuickProgressBox.checkedJourneyIds = []
                         reorgQuickProgressBox.checkedInstructionIds = []
                         reorganizePlanPopup.close()
-                        tasksVm.reorganizePlanDetailed(
-                            tasksVm.selectedActivityId,
-                            reorgReasonField.text,
-                            parseInt(reorgMinutesField.text) || 0,
-                            jItem.id,
-                            reorgNotesField.text,
-                            jIds,
-                            iIds
-                        )
+                        var runReorg = function() {
+                            tasksVm.reorganizePlanDetailedWithAi(
+                                aid,
+                                reasonTxt,
+                                extraMin,
+                                jItem.id,
+                                notesTxt,
+                                jIds,
+                                iIds,
+                                useAi
+                            )
+                        }
+                        if (useAi) {
+                            root.runWithAiNotice(runReorg)
+                        } else {
+                            runReorg()
+                        }
                     }
                 }
             }
@@ -2496,6 +2697,71 @@ Item {
                         if (target) {
                             tasksVm.deletePlanStageReassign(root.deletingStageId, target.id)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // === POPUP 8: Aviso unico de consumo/ejecucion IA (`usage_notice_acknowledged`) ===
+    NexoraPopup {
+        id: tasksAiNoticePopup
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        padding: 22
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Aviso único de uso de IA"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: intelligenceVm.usageNoticeMessage
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    onClicked: {
+                        root.pendingAiCallback = null
+                        tasksAiNoticePopup.close()
+                    }
+                }
+                NexoraButton {
+                    text: "Entendido, continuar"
+                    variant: "primary"
+                    onClicked: {
+                        var cb = root.pendingAiCallback
+                        root.pendingAiCallback = null
+                        intelligenceVm.acknowledgeUsageNotice()
+                        tasksAiNoticePopup.close()
+                        if (cb) cb()
                     }
                 }
             }

@@ -7,8 +7,10 @@ Item {
     id: exitFlow
 
     property bool forceClosing: false
+    property bool canMinimizeToTray: false
     readonly property bool isOpen: confirmPopup.visible || closingPopup.visible
     signal confirmedShutdown()
+    signal minimizeToTrayRequested()
 
     function requestExit() {
         if (forceClosing || confirmPopup.visible || closingPopup.visible)
@@ -30,7 +32,7 @@ Item {
         focus: true
         closePolicy: Popup.CloseOnEscape
         anchors.centerIn: Overlay.overlay
-        width: 400
+        width: exitFlow.canMinimizeToTray ? 490 : 400
         padding: 24
 
         onOpened: exitConfirmButton.forceActiveFocus()
@@ -74,6 +76,16 @@ Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 spacing: 10
+
+                NexoraButton {
+                    visible: exitFlow.canMinimizeToTray
+                    text: "Minimizar a bandeja"
+                    variant: "secondary"
+                    onClicked: {
+                        confirmPopup.close()
+                        exitFlow.minimizeToTrayRequested()
+                    }
+                }
 
                 Item { Layout.fillWidth: true }
 

@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from nexora.application.dto.tasks_dto import PlanOperationResult, ReorganizePlanCommand
+from nexora.application.ports.ai_provider_port import AIServicePort
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.application.use_cases.calendar.manage_calendar_events import CALENDAR_UPDATED_EVENT
@@ -56,15 +57,53 @@ class ReorganizeDevelopmentPlanUseCase:
         self,
         uow_factory: Callable[[], UnitOfWorkPort],
         event_bus: EventBus,
+        *,
+        ai_service: AIServicePort | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._event_bus = event_bus
+        self._ai_service = ai_service
 
     def execute(self, cmd: ReorganizePlanCommand) -> PlanOperationResult:
         tz = ZoneInfo(cmd.daily_load.timezone_name)
         now_local = datetime.now(tz)
         today = cmd.reference_today or now_local.date()
         min_start_dt: datetime | None = now_local if cmd.reference_today is None else None
+
+        # Diagnostico IA opcional ANTES de abrir la transaccion de escritura SQLite
+        ai_used = False
+        ai_notes = ""
+        if cmd.use_ai and self._ai_service is not None:
+            with self._uow_factory() as read_uow:
+                preview_act = read_uow.tasks_repo.get_activity(cmd.actividad_id)
+                preview_ver = (
+                    read_uow.tasks_repo.get_plan_version(preview_act.plan.version_vigente_id)
+                    if preview_act is not None
+                    and preview_act.plan is not None
+                    and preview_act.plan.version_vigente_id is not None
+                    else None
+                )
+            if preview_act is not None and preview_ver is not None:
+                pend_lines = [
+                    f"- {j.titulo} ({j.esfuerzo_pendiente_min} min pendientes)"
+                    for j in preview_ver.jornadas
+                    if j.estado != JourneyStatus.COMPLETADA
+                ]
+                sugg, warn = self._ai_service.suggest_replan(
+                    nombre=preview_act.nombre,
+                    motivo=cmd.motivo_cambio,
+                    pendientes_resumen="\n".join(pend_lines) or "Sin jornadas pendientes.",
+                    minutos_pendientes=max(0, preview_ver.esfuerzo_pendiente_min),
+                )
+                if sugg is not None:
+                    ai_used = True
+                    actions_txt = "; ".join(sugg.acciones_sugeridas)
+                    ai_notes = (
+                        f"Diagnóstico IA: {sugg.resumen_diagnostico}"
+                        + (f" | Prioridades: {actions_txt}" if actions_txt else "")
+                    )
+                elif warn:
+                    ai_notes = warn
 
         with self._uow_factory() as uow:
             # Paso 1: Recuperar actividad y VersionPlan vigente (sin mutar la version historica!)
@@ -641,11 +680,15 @@ class ReorganizeDevelopmentPlanUseCase:
                 )
                 order_counter += 1
 
+            effective_motivo = cmd.motivo_cambio
+            if ai_used and ai_notes:
+                effective_motivo = f"{cmd.motivo_cambio} · {ai_notes}"[:400]
+
             plan, new_ver = uow.tasks_repo.create_or_add_plan_version(
                 actividad_id=act.id or cmd.actividad_id,
                 objetivo_general=act.plan.objetivo_general,
                 origen_generacion=act.plan.origen_generacion,
-                motivo_cambio=cmd.motivo_cambio,
+                motivo_cambio=effective_motivo,
                 margen_aplicado_dias=margin_res.margen_seguridad_dias,
                 fecha_meta_planificacion=margin_res.fecha_meta_planificacion,
                 version_origen_id=current_ver.id,
@@ -739,4 +782,6 @@ class ReorganizeDevelopmentPlanUseCase:
             esfuerzo_ejecutado_min=new_ver.esfuerzo_ejecutado_min,
             esfuerzo_pendiente_min=new_ver.esfuerzo_pendiente_min,
             esfuerzo_sin_horario_min=new_ver.esfuerzo_sin_horario_min,
+            ai_used=ai_used,
+            ai_notes=ai_notes,
         )

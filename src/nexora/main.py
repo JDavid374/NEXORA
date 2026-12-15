@@ -15,6 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+from PySide6.QtWidgets import QApplication
 
 from nexora import __app_name__, __version__
 from nexora.infrastructure.configuration.paths import resolve_app_paths
@@ -99,7 +100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     _set_windows_app_user_model_id()
-    app = QGuiApplication(qt_argv)
+    app = QApplication(qt_argv)
     app.styleHints().setWheelScrollLines(8)
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
@@ -182,29 +183,109 @@ def main(argv: Sequence[str] | None = None) -> int:
         splash_obj.close()  # type: ignore[attr-defined]
         splash_obj.deleteLater()  # type: ignore[attr-defined]
 
-    root_window = engine.rootObjects()[0]
-    if isinstance(root_window, QWindow):
-        if not app_icon.isNull():
-            root_window.setIcon(app_icon)
-        was_maximized = bool(
-            container.config.window.maximized
-            or (root_window.windowState() & Qt.WindowState.WindowMaximized)
-        )
-        if was_maximized:
-            root_window.showMaximized()
-        else:
-            root_window.show()
-        root_window.raise_()
-        root_window.requestActivate()
+    def _bring_to_front(win: QWindow) -> None:
+        win.raise_()
+        win.requestActivate()
         if sys.platform == "win32":
             try:
                 import ctypes
 
-                ctypes.windll.user32.SetForegroundWindow(int(root_window.winId()))
+                ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
             except Exception:
                 pass
 
-    app.aboutToQuit.connect(container.shutdown)
+    def _apply_saved_window_geometry(win: QWindow, *, maximized: bool) -> None:
+        w_cfg = container.config.window
+        if maximized:
+            # Restaurar primero geometria windowed en memoria para que al des-maximizar vuelva a su tamano guardado
+            if w_cfg.x is not None and w_cfg.y is not None:
+                win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
+            else:
+                win.resize(int(w_cfg.width), int(w_cfg.height))
+            win.setVisibility(QWindow.Visibility.Maximized)
+        else:
+            if w_cfg.x is not None and w_cfg.y is not None:
+                win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
+            else:
+                win.resize(int(w_cfg.width), int(w_cfg.height))
+            win.setVisibility(QWindow.Visibility.Windowed)
+        _bring_to_front(win)
+
+    root_window = engine.rootObjects()[0]
+    window_was_maximized = bool(container.config.window.maximized)
+    if isinstance(root_window, QWindow):
+        if not app_icon.isNull():
+            root_window.setIcon(app_icon)
+        _apply_saved_window_geometry(root_window, maximized=window_was_maximized)
+
+    from nexora.presentation.tray_controller import SystemTrayController
+
+    tray_controller = SystemTrayController(
+        app_icon=app_icon,
+        tooltip=f"{__app_name__} — Everything in sync.",
+        notifications_paused=container.config.notifications.notifications_paused,
+        parent=app,
+    )
+    container.shell_vm.set_tray_available(tray_controller.is_available)
+    if tray_controller.is_available:
+        app.setQuitOnLastWindowClosed(False)
+
+        def _restore_main_window() -> None:
+            if isinstance(root_window, QWindow):
+                reduced = bool(container.config.appearance.reduced_motion)
+                if not reduced:
+                    root_window.setOpacity(0.0)
+                _apply_saved_window_geometry(root_window, maximized=window_was_maximized)
+                if not reduced:
+                    from PySide6.QtCore import QMetaObject
+
+                    QMetaObject.invokeMethod(root_window, "playRestoreAnimation")
+                else:
+                    root_window.setOpacity(1.0)
+
+        def _minimize_to_tray() -> None:
+            nonlocal window_was_maximized
+            if isinstance(root_window, QWindow):
+                is_max_now = bool(
+                    root_window.windowState()
+                    & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+                )
+                window_was_maximized = is_max_now
+                container.config.window.maximized = is_max_now
+                container.config_manager.save(container.config)
+                root_window.hide()
+                tray_controller.notify_minimized_once()
+
+        def _toggle_pause_from_tray() -> None:
+            new_paused = not container.config.notifications.notifications_paused
+            container.settings_vm.setNotificationsPaused(new_paused)
+            tray_controller.set_notifications_paused(new_paused)
+
+        def _quit_from_tray() -> None:
+            container.shell_vm.prepareShutdown()
+            tray_controller.cleanup()
+            app.quit()
+
+        tray_controller.restoreRequested.connect(_restore_main_window)
+        tray_controller.togglePauseRequested.connect(_toggle_pause_from_tray)
+        tray_controller.quitRequested.connect(_quit_from_tray)
+        container.shell_vm.minimizeToTrayRequested.connect(_minimize_to_tray)
+        container.settings_vm.settingsChanged.connect(
+            lambda: tray_controller.set_notifications_paused(
+                container.config.notifications.notifications_paused
+            )
+        )
+        container.reminder_scheduler.reminderTriggered.connect(
+            lambda title, msg, _etype, _eid, _key: tray_controller.show_desktop_notification(
+                title, msg
+            )
+        )
+
+    def _on_about_to_quit() -> None:
+        tray_controller.cleanup()
+        container.shutdown()
+
+    app.aboutToQuit.connect(_on_about_to_quit)
     return int(app.exec())
 
 

@@ -11,6 +11,7 @@ from nexora.domain.entities.ingestion import (
     ParsedOfferDocument,
     ReconciliationSummary,
 )
+from nexora.domain.entities.intelligence import Recomendacion
 from nexora.domain.entities.schedule import (
     CandidateGroup,
     GroupOverride,
@@ -32,6 +33,7 @@ from nexora.domain.enums.domain_enums import (
     FeasibilityStatus,
     JourneyStatus,
     PlanGenerationOrigin,
+    RecommendationStatus,
     ScheduleStatus,
     SolverTerminationStatus,
     StateChangeOrigin,
@@ -365,3 +367,46 @@ class TasksRepositoryPort(Protocol):
         origen: StateChangeOrigin = StateChangeOrigin.MANUAL,
         nota: str = "",
     ) -> HistorialEstado: ...
+
+
+class IntelligenceRepositoryPort(Protocol):
+    """Contrato de persistencia para recomendaciones proactivas y uso mensual de tokens IA."""
+
+    def get_default_user_id(self) -> int: ...
+
+    def list_recommendations(
+        self,
+        *,
+        usuario_id: int | None = None,
+        include_inactive: bool = False,
+    ) -> list[Recomendacion]: ...
+
+    def get_recommendation(self, recommendation_id: int) -> Recomendacion | None: ...
+
+    def sync_active_recommendations(
+        self,
+        candidates: Sequence[Recomendacion],
+        *,
+        usuario_id: int | None = None,
+    ) -> list[Recomendacion]: ...
+
+    def set_recommendation_status(
+        self,
+        recommendation_id: int,
+        status: RecommendationStatus,
+    ) -> Recomendacion: ...
+
+    def record_token_usage(
+        self,
+        *,
+        anio_mes: str,
+        modo: str,
+        proveedor: str,
+        modelo: str,
+        operacion: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+    ) -> int: ...
+
+    def get_monthly_token_usage(self, anio_mes: str) -> tuple[int, int]: ...

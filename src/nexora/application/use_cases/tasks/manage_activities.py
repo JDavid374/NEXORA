@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -222,11 +223,17 @@ class ManageActivitiesUseCase:
             deleted = uow.tasks_repo.delete_activity(int(activity_id))
             uow.commit()
 
+        # Limpiar unicamente copias gestionadas (nunca archivos originales externos)
+        # sin impedir la publicacion del evento 'deleted' si Windows tiene el archivo abierto.
         for att in attachments_to_clean:
-            self._attachment_store.delete_managed_file(
-                modo=att.modo_almacenamiento,
-                ruta_relativa=att.ruta_relativa,
-            )
+            # Si una copia duplicada esta bloqueada por un visor externo, no bloqueamos
+            # ni desincronizamos la UI tras el commit ya confirmado en SQLite.
+            with contextlib.suppress(OSError):
+                self._attachment_store.delete_managed_file(
+                    modo=att.modo_almacenamiento,
+                    ruta_relativa=att.ruta_relativa,
+                )
+
         if deleted:
             self._publish("deleted", int(activity_id), notify_calendar=True)
         return deleted

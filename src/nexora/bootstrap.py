@@ -31,6 +31,13 @@ from nexora.application.use_cases.calendar.manage_daily_capacity import ManageDa
 from nexora.application.use_cases.calendar.query_calendar_availability import (
     QueryCalendarAvailabilityUseCase,
 )
+from nexora.application.use_cases.intelligence.compute_productivity_analytics import (
+    ComputeProductivityAnalyticsUseCase,
+)
+from nexora.application.use_cases.intelligence.evaluate_recommendations import (
+    EvaluateRecommendationsUseCase,
+)
+from nexora.application.use_cases.intelligence.simulate_what_if import SimulationService
 from nexora.application.use_cases.planner.delete_academic_period import (
     DeleteAcademicPeriodUseCase,
 )
@@ -61,15 +68,24 @@ from nexora.application.use_cases.tasks.reorganize_development_plan import (
 )
 from nexora.domain.enums.domain_enums import NotificationLevel
 from nexora.domain.exceptions.errors import ConfigurationError
+from nexora.infrastructure.ai.ai_orchestrator import IntelligenceAIService
+from nexora.infrastructure.ai.local_sidecar_manager import LocalLlamaSidecarManager
+from nexora.infrastructure.ai.openai_compatible_provider import OpenAICompatibleAIProvider
+from nexora.infrastructure.ai.token_budget_guard import TokenBudgetGuard
 from nexora.infrastructure.calendar.ics_importer import ICalendarOfflineParser
 from nexora.infrastructure.configuration.manager import ConfigManager
-from nexora.infrastructure.configuration.paths import AppPaths, resolve_app_paths
-from nexora.infrastructure.configuration.schema import NexoraConfig
+from nexora.infrastructure.configuration.paths import (
+    AppPaths,
+    resolve_app_paths,
+    resolve_shared_ai_models_dir,
+)
+from nexora.infrastructure.configuration.schema import IntelligenceConfig, NexoraConfig
 from nexora.infrastructure.logging.logger_config import (
     close_logging_handlers,
     configure_logging,
 )
 from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
+from nexora.infrastructure.notifications.reminder_scheduler import LocalReminderScheduler
 from nexora.infrastructure.optimization.highs_schedule_solver import HiGHSScheduleSolver
 from nexora.infrastructure.pdf.academusoft_parser import AcademusoftParser
 from nexora.infrastructure.pdf.ocr_fallback import PyTesseractOcrAdapter
@@ -88,6 +104,7 @@ from nexora.infrastructure.persistence.database.engine import (
 from nexora.infrastructure.persistence.database.orm_models import AppMetadataORM, UsuarioORM
 from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 from nexora.infrastructure.security.keyring_store import (
+    HybridEphemeralCredentialStore,
     InMemoryCredentialStore,
     KeyringCredentialStore,
 )
@@ -95,6 +112,7 @@ from nexora.infrastructure.tasks.activity_document_extractor import (
     OfflineActivityDocumentExtractor,
 )
 from nexora.infrastructure.tasks.attachment_store import LocalAttachmentStore
+from nexora.infrastructure.tasks.document_condenser import LayeredDocumentCondenser
 from nexora.presentation.navigation.router import AppRouter
 from nexora.presentation.qt_event_bridge import QtEventBusBridge
 from nexora.presentation.theme_controller import ThemeController
@@ -102,6 +120,7 @@ from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
 from nexora.presentation.viewmodels.base_viewmodel import WorkerPool
 from nexora.presentation.viewmodels.calendar_vm import CalendarViewModel
 from nexora.presentation.viewmodels.dashboard_vm import DashboardViewModel
+from nexora.presentation.viewmodels.intelligence_vm import IntelligenceViewModel
 from nexora.presentation.viewmodels.my_schedule_vm import MyScheduleViewModel
 from nexora.presentation.viewmodels.planner_builder_vm import PlannerBuilderViewModel
 from nexora.presentation.viewmodels.planner_import_vm import PlannerImportViewModel
@@ -129,7 +148,12 @@ class AppContainer:
     event_bus: EventBus
     qt_event_bridge: QtEventBusBridge
     notifier: InAppNotifier
-    credential_store: KeyringCredentialStore | InMemoryCredentialStore
+    credential_store: (
+        KeyringCredentialStore | InMemoryCredentialStore | HybridEphemeralCredentialStore
+    )
+    local_sidecar: LocalLlamaSidecarManager
+    ai_service: IntelligenceAIService
+    reminder_scheduler: LocalReminderScheduler
     worker_pool: WorkerPool
     theme_controller: ThemeController
     router: AppRouter
@@ -141,6 +165,7 @@ class AppContainer:
     my_schedule_vm: MyScheduleViewModel
     calendar_vm: CalendarViewModel
     tasks_vm: TasksViewModel
+    intelligence_vm: IntelligenceViewModel
     import_offer_uc: ImportAcademicOfferUseCase
     historical_match_uc: RunHistoricalMatchingUseCase
     validate_match_uc: ValidateHistoricalMatchUseCase
@@ -158,6 +183,9 @@ class AppContainer:
     generate_plan_uc: GenerateDevelopmentPlanUseCase
     reorganize_plan_uc: ReorganizeDevelopmentPlanUseCase
     export_plan_pdf_uc: ExportPlanPdfUseCase
+    evaluate_recommendations_uc: EvaluateRecommendationsUseCase
+    productivity_analytics_uc: ComputeProductivityAnalyticsUseCase
+    simulation_service: SimulationService
     ephemeral_root: Path | None = None
     _closed: bool = False
     _shutdown_clean: bool = False
@@ -192,6 +220,8 @@ class AppContainer:
             self._closed = True
 
         logger.info("Iniciando cierre ordenado de NEXORA...")
+        self.reminder_scheduler.stop()
+        self.local_sidecar.stop()
         self.qt_event_bridge.close()
         workers_drained = self.worker_pool.shutdown(
             timeout_ms=worker_timeout_ms,
@@ -347,23 +377,28 @@ def build_app_container(
         35,
     )
     ephemeral_root: Path | None = None
+    real_config_manager: ConfigManager | None = None
     if ephemeral:
-        source_paths = (
-            resolve_app_paths(
-                config_dir_override=config_dir_override,
-                data_dir_override=data_dir_override,
-            )
-            if ephemeral_copy_existing
-            else None
+        real_paths = resolve_app_paths(
+            config_dir_override=config_dir_override,
+            data_dir_override=data_dir_override,
         )
+        source_paths = real_paths if ephemeral_copy_existing else None
         ephemeral_root = Path(tempfile.mkdtemp(prefix="nexora_dev_ephemeral_"))
+        shared_ai_models = (
+            real_paths.ai_models_dir
+            if data_dir_override is not None
+            else resolve_shared_ai_models_dir()
+        )
         paths = resolve_app_paths(
             config_dir_override=ephemeral_root / "config",
             data_dir_override=ephemeral_root / "data",
+            ai_models_dir_override=shared_ai_models,
         )
         paths.ensure_runtime_dirs()
         if source_paths is not None:
             _seed_ephemeral_snapshot(source_paths, paths)
+        real_config_manager = ConfigManager(real_paths.config_file)
     else:
         paths = resolve_app_paths(
             config_dir_override=config_dir_override,
@@ -380,6 +415,14 @@ def build_app_container(
 
     config_manager = ConfigManager(paths.config_file)
     config = config_manager.load()
+    if ephemeral and real_config_manager is not None and real_config_manager.config_path.exists():
+        # Heredar unicamente el bloque `intelligence` real en modo efimero (Plan Maestro 4.12.6)
+        try:
+            real_cfg = real_config_manager.load()
+            config.intelligence = real_cfg.intelligence.model_copy(deep=True)
+            config_manager.save(config)
+        except Exception as exc:
+            logger.warning("No se pudo heredar config.intelligence real en modo efimero: %s", exc)
 
     _report("Verificando base de datos y migraciones...", 50)
     run_safe_migrations(paths.db_file, paths.backups_dir)
@@ -391,9 +434,9 @@ def build_app_container(
     event_bus = EventBus()
     qt_event_bridge = QtEventBusBridge(event_bus)
     notifier = InAppNotifier()
-    credential_store: KeyringCredentialStore | InMemoryCredentialStore = (
-        InMemoryCredentialStore() if ephemeral else KeyringCredentialStore()
-    )
+    credential_store: (
+        KeyringCredentialStore | InMemoryCredentialStore | HybridEphemeralCredentialStore
+    ) = HybridEphemeralCredentialStore() if ephemeral else KeyringCredentialStore()
     worker_pool = WorkerPool()
 
     theme_controller = ThemeController(
@@ -421,6 +464,31 @@ def build_app_container(
     def _uow_factory() -> SqlAlchemyUnitOfWork:
         return SqlAlchemyUnitOfWork(session_factory)
 
+    def _get_live_config() -> NexoraConfig:
+        if container_ref:
+            return container_ref[0].config
+        return config
+
+    def _sync_ephemeral_intelligence(updated_intel: IntelligenceConfig) -> None:
+        if not ephemeral or real_config_manager is None:
+            return
+        real_cfg = real_config_manager.load()
+        real_cfg.intelligence = updated_intel.model_copy(deep=True)
+        real_config_manager.save(real_cfg)
+
+    local_sidecar = LocalLlamaSidecarManager(paths.ai_models_dir)
+    ai_provider = OpenAICompatibleAIProvider()
+    token_budget_guard = TokenBudgetGuard(_uow_factory)
+    ai_service = IntelligenceAIService(
+        config_manager=config_manager,
+        config_getter=_get_live_config,
+        credential_store=credential_store,
+        provider=ai_provider,
+        local_sidecar=local_sidecar,
+        budget_guard=token_budget_guard,
+        on_intelligence_saved=_sync_ephemeral_intelligence if ephemeral else None,
+    )
+
     ics_parser = ICalendarOfflineParser()
     manage_calendar_events_uc = ManageCalendarEventsUseCase(
         uow_factory=_uow_factory,
@@ -439,6 +507,17 @@ def build_app_container(
 
     attachment_store = LocalAttachmentStore(paths.attachments_dir)
     doc_extractor = OfflineActivityDocumentExtractor()
+    doc_condenser = LayeredDocumentCondenser()
+
+    def _resolve_attachment_for_ai(att: Any) -> Path | None:
+        try:
+            return attachment_store.resolve_attachment_path(
+                modo=att.modo_almacenamiento,
+                ruta_relativa=att.ruta_relativa,
+            )
+        except Exception:
+            return None
+
     manage_activities_uc = ManageActivitiesUseCase(
         uow_factory=_uow_factory,
         event_bus=event_bus,
@@ -448,10 +527,14 @@ def build_app_container(
     generate_plan_uc = GenerateDevelopmentPlanUseCase(
         uow_factory=_uow_factory,
         event_bus=event_bus,
+        ai_service=ai_service,
+        document_condenser=doc_condenser,
+        attachment_resolver=_resolve_attachment_for_ai,
     )
     reorganize_plan_uc = ReorganizeDevelopmentPlanUseCase(
         uow_factory=_uow_factory,
         event_bus=event_bus,
+        ai_service=ai_service,
     )
 
     dashboard_vm = DashboardViewModel(
@@ -463,10 +546,12 @@ def build_app_container(
     )
 
     def _on_config_reset(fresh_config: NexoraConfig) -> None:
+        local_sidecar.stop()
         if container_ref:
             container_ref[0].config = fresh_config
             container_ref[0].calendar_vm.reload_from_config(fresh_config)
             container_ref[0].tasks_vm.reload_from_config(fresh_config)
+            container_ref[0].intelligence_vm.refreshAll()
         theme_controller.reload_from_config(fresh_config)
         router.reload_from_config(fresh_config)
         shell_vm.reload_from_config(fresh_config)
@@ -490,6 +575,7 @@ def build_app_container(
             c.planner_import_vm.refreshAll()
             c.planner_builder_vm.refreshCatalog()
             c.my_schedule_vm.refreshAll()
+            c.intelligence_vm.refreshAll()
         return manifest
 
     settings_vm = SettingsViewModel(
@@ -615,6 +701,66 @@ def build_app_container(
         shell_vm=shell_vm,
         notifier=notifier,
         worker_pool=worker_pool,
+        ai_service=ai_service,
+        document_condenser=doc_condenser,
+    )
+
+    evaluate_recommendations_uc = EvaluateRecommendationsUseCase(
+        uow_factory=_uow_factory,
+        query_calendar_uc=query_calendar_uc,
+        ai_service=ai_service,
+    )
+    productivity_analytics_uc = ComputeProductivityAnalyticsUseCase(
+        uow_factory=_uow_factory,
+        query_calendar_uc=query_calendar_uc,
+    )
+    simulation_service = SimulationService(
+        uow_factory=_uow_factory,
+        query_calendar_uc=query_calendar_uc,
+        edit_schedule_uc=edit_schedule_uc,
+        manage_activities_uc=manage_activities_uc,
+        generate_plan_uc=generate_plan_uc,
+        reorganize_plan_uc=reorganize_plan_uc,
+    )
+    intelligence_vm = IntelligenceViewModel(
+        uow_factory=_uow_factory,
+        evaluate_recs_uc=evaluate_recommendations_uc,
+        analytics_uc=productivity_analytics_uc,
+        simulation_service=simulation_service,
+        ai_service=ai_service,
+        router=router,
+        config_getter=_get_live_config,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+
+    def _on_rec_action(accion_tipo: str, entity_id: int, extra: str) -> None:
+        if accion_tipo in ("open_activity", "generate_plan", "reorganize_plan") and entity_id >= 0:
+            tasks_vm.selectActivity(entity_id)
+        elif accion_tipo == "open_calendar" and extra:
+            calendar_vm.selectDate(extra)
+
+    intelligence_vm.recommendationActionRequested.connect(_on_rec_action)
+
+    reminder_scheduler = LocalReminderScheduler(
+        config_getter=_get_live_config,
+        query_calendar_uc=query_calendar_uc,
+        manage_activities_uc=manage_activities_uc,
+    )
+    reminder_scheduler.reminderTriggered.connect(
+        lambda title, msg, _etype, _eid, _key: notifier.notify(
+            title,
+            msg,
+            NotificationLevel.INFO,
+        )
+    )
+    reminder_scheduler.start()
+
+    event_bus.subscribe(
+        "settings.notifications_updated",
+        lambda _evt: shell_vm.notify_tray_settings_changed(),
     )
 
     container = AppContainer(
@@ -627,6 +773,9 @@ def build_app_container(
         qt_event_bridge=qt_event_bridge,
         notifier=notifier,
         credential_store=credential_store,
+        local_sidecar=local_sidecar,
+        ai_service=ai_service,
+        reminder_scheduler=reminder_scheduler,
         worker_pool=worker_pool,
         theme_controller=theme_controller,
         router=router,
@@ -638,6 +787,7 @@ def build_app_container(
         my_schedule_vm=my_schedule_vm,
         calendar_vm=calendar_vm,
         tasks_vm=tasks_vm,
+        intelligence_vm=intelligence_vm,
         import_offer_uc=import_offer_uc,
         historical_match_uc=historical_match_uc,
         validate_match_uc=validate_match_uc,
@@ -655,6 +805,9 @@ def build_app_container(
         generate_plan_uc=generate_plan_uc,
         reorganize_plan_uc=reorganize_plan_uc,
         export_plan_pdf_uc=export_plan_pdf_uc,
+        evaluate_recommendations_uc=evaluate_recommendations_uc,
+        productivity_analytics_uc=productivity_analytics_uc,
+        simulation_service=simulation_service,
         ephemeral_root=ephemeral_root,
     )
     container_ref.append(container)
@@ -681,6 +834,7 @@ def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> N
     ctx.setContextProperty("myScheduleVm", container.my_schedule_vm)
     ctx.setContextProperty("calendarVm", container.calendar_vm)
     ctx.setContextProperty("tasksVm", container.tasks_vm)
+    ctx.setContextProperty("intelligenceVm", container.intelligence_vm)
 
     main_qml = qml_dir / "Main.qml"
     engine.load(str(main_qml))

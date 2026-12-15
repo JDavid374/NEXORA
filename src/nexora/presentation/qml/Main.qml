@@ -26,6 +26,35 @@ Window {
     property bool _geometryReady: false
     property bool _centeredOnce: false
 
+    function playRestoreAnimation() {
+        if (themeController && themeController.reducedMotion) {
+            rootWindow.opacity = 1.0
+            mainShellRow.y = 0
+            return
+        }
+        restoreRevealAnim.restart()
+    }
+
+    ParallelAnimation {
+        id: restoreRevealAnim
+        NumberAnimation {
+            target: rootWindow
+            property: "opacity"
+            from: 0.0
+            to: 1.0
+            duration: 300
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: mainShellRow
+            property: "y"
+            from: 18
+            to: 0
+            duration: 300
+            easing.type: Easing.OutCubic
+        }
+    }
+
     function centerOnMonitor() {
         var availW = Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1440
         var availH = Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 900
@@ -48,12 +77,17 @@ Window {
     function _commitGeometry() {
         if (!_geometryReady)
             return
+        // Nunca sobrescribir el estado maximizado ni la geometria normal cuando esta oculta o minimizada
+        if (rootWindow.visibility === Window.Hidden || rootWindow.visibility === Window.Minimized)
+            return
         var isMax = rootWindow.visibility === Window.Maximized || rootWindow.visibility === Window.FullScreen
         appShell.updateWindowGeometry(rootWindow.x, rootWindow.y, rootWindow.width, rootWindow.height, isMax)
     }
 
     function persistCurrentGeometry() {
         if (!_geometryReady)
+            return
+        if (rootWindow.visibility === Window.Hidden || rootWindow.visibility === Window.Minimized)
             return
         geometryPersistTimer.restart()
     }
@@ -63,7 +97,7 @@ Window {
             x = appShell.windowX
             y = appShell.windowY
             _centeredOnce = true
-        } else {
+        } else if (!appShell.windowMaximized) {
             centerOnMonitor()
         }
         if (appShell.windowMaximized) {
@@ -75,6 +109,8 @@ Window {
 
     onVisibilityChanged: function(vis) {
         if (!_geometryReady)
+            return
+        if (vis === Window.Hidden || vis === Window.Minimized)
             return
         // Al restaurar desde maximizado por primera vez sin posicion guardada, centrar en el monitor
         if (vis === Window.Windowed && !appShell.hasCustomPosition && !_centeredOnce) {
@@ -93,11 +129,15 @@ Window {
     }
     onHeightChanged: persistCurrentGeometry()
 
-    // Window listener: intercepta la X de Windows y Alt+F4 para mostrar el mismo dialogo de salida
+    // Window listener: al pulsar X minimiza a bandeja si esta habilitado, o muestra el dialogo de salida
     onClosing: function(close) {
         if (!exitDialog.forceClosing) {
             close.accepted = false
-            exitDialog.requestExit()
+            if (appShell.trayAvailable && appShell.minimizeToTrayOnClose) {
+                appShell.requestMinimizeToTray()
+            } else {
+                exitDialog.requestExit()
+            }
         }
     }
 
@@ -108,7 +148,20 @@ Window {
     Shortcut { sequence: "Ctrl+4"; onActivated: appRouter.navigate("sync") }
     Shortcut { sequence: "Ctrl+5"; onActivated: appRouter.navigate("intelligence") }
     Shortcut { sequence: "Ctrl+,"; onActivated: appRouter.navigate("settings") }
+    Shortcut { sequence: "Alt+Left"; enabled: appRouter.canGoBack && !exitDialog.isOpen; onActivated: appRouter.goBack() }
     Shortcut { sequence: "Ctrl+J"; onActivated: appShell.toggleAssisGoDrawer() }
+    Shortcut {
+        sequence: "Tab"
+        context: Qt.WindowShortcut
+        enabled: !exitDialog.isOpen
+        onActivated: {
+            var focused = rootWindow.activeFocusItem
+            if (focused && focused.hasOwnProperty("cursorPosition") && !focused.readOnly) {
+                return
+            }
+            appShell.toggleAssisGoDrawer()
+        }
+    }
     Shortcut {
         sequence: "Escape"
         enabled: !exitDialog.isOpen
@@ -161,6 +214,7 @@ Window {
     Component { id: settingsComp; SettingsPage {} }
 
     RowLayout {
+        id: mainShellRow
         anchors.fill: parent
         spacing: 0
 
@@ -185,6 +239,11 @@ Window {
                 moduleTitle: appRouter.currentTitle
                 dateText: appShell.todayFormatted
                 themeMode: themeController.themeMode
+                canGoBack: appRouter.canGoBack
+                backLabel: appRouter.backLabel
+                showHomeButton: appRouter.currentModule !== "dashboard"
+                onBackRequested: appRouter.goBack()
+                onHomeRequested: appRouter.navigate("dashboard")
                 onThemeModeCycleRequested: {
                     if (themeController.themeMode === "system") themeController.setThemeMode("light")
                     else if (themeController.themeMode === "light") themeController.setThemeMode("dark")
@@ -247,6 +306,8 @@ Window {
     // Dialogo de confirmacion de salida + cierre controlado de 1 segundo
     NexoraExitDialog {
         id: exitDialog
+        canMinimizeToTray: appShell.trayAvailable
+        onMinimizeToTrayRequested: appShell.requestMinimizeToTray()
         onConfirmedShutdown: appShell.prepareShutdown()
     }
 }

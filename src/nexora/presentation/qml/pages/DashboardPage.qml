@@ -44,14 +44,56 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "MVP en validación"
-                tone: Theme.warning
+                text: "v1.1 · Fase 5 Intelligence"
+                tone: Theme.intelligenceAccent
             }
 
             NexoraButton {
                 text: "Ir a Planner"
                 variant: "secondary"
                 onClicked: appRouter.navigate("planner")
+            }
+        }
+
+        // Recomendación proactiva destacada (Fase 5 — Intelligence determinista)
+        NexoraCard {
+            visible: Boolean(intelligenceVm.featuredRecommendation.has_item)
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            title: "Recomendación destacada · " + (intelligenceVm.featuredRecommendation.categoria_label || "Intelligence")
+            subtitle: intelligenceVm.featuredRecommendation.titulo || ""
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                NexoraBadge {
+                    text: (intelligenceVm.featuredRecommendation.prioridad || "media").toUpperCase()
+                    tone: intelligenceVm.featuredRecommendation.prioridad === "critica"
+                          ? Theme.error
+                          : (intelligenceVm.featuredRecommendation.prioridad === "alta" ? Theme.warning : Theme.info)
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: intelligenceVm.featuredRecommendation.explicacion || ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                }
+
+                NexoraButton {
+                    text: "Ver todas (" + intelligenceVm.activeRecommendationCount + ")"
+                    variant: "ghost"
+                    onClicked: appRouter.navigate("intelligence")
+                }
+                NexoraButton {
+                    text: "Aplicar"
+                    variant: "primary"
+                    onClicked: intelligenceVm.applyRecommendation(intelligenceVm.featuredRecommendation.id)
+                }
             }
         }
 

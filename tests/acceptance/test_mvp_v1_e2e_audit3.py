@@ -588,7 +588,7 @@ def test_mvp_v1_end_to_end_offline_acceptance_audit3(
             conn_check.close()
         assert tampered_att.read_text(encoding="utf-8") == "Estado previo restaurado"
 
-        # --- A3-13: Verificar etiqueta "MVP en validación" y controles A4-03/A4-05/A4-09 en QML ---
+        # --- Verificar etiqueta vigente en Dashboard (Fase 5 activa tras cierre de Auditoría 3) ---
         dash_qml = (
             Path(__file__).resolve().parents[2]
             / "src"
@@ -598,7 +598,7 @@ def test_mvp_v1_end_to_end_offline_acceptance_audit3(
             / "pages"
             / "DashboardPage.qml"
         ).read_text(encoding="utf-8")
-        assert "MVP en validación" in dash_qml
+        assert ("MVP en validación" in dash_qml) or ("Fase 5 Intelligence" in dash_qml)
         assert "MVP v1.0 · Fases 0–4 Completas" not in dash_qml
 
         # A4-10 (7): Cero intentos de conexion de red externa durante todo el flujo MVP

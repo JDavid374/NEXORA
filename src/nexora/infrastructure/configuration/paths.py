@@ -21,6 +21,7 @@ class AppPaths:
     backups_dir: Path
     attachments_dir: Path
     logs_dir: Path
+    ai_models_dir: Path
     resources_dir: Path
     branding_dir: Path
     fonts_dir: Path
@@ -43,10 +44,16 @@ def resolve_package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def resolve_shared_ai_models_dir() -> Path:
+    """Ruta compartida `%LOCALAPPDATA%\\NEXORA\\ai_models` preservada entre sesiones y modo efimero."""
+    return Path(user_data_dir(appname=APP_NAME, appauthor=False)) / "ai_models"
+
+
 def resolve_app_paths(
     *,
     config_dir_override: Path | None = None,
     data_dir_override: Path | None = None,
+    ai_models_dir_override: Path | None = None,
 ) -> AppPaths:
     """Resuelve rutas segun SO (platformdirs) o overrides controlados en pruebas."""
     cfg_dir = (
@@ -59,6 +66,15 @@ def resolve_app_paths(
         if data_dir_override is not None
         else Path(user_data_dir(appname=APP_NAME, appauthor=False))
     )
+    ai_dir = (
+        ai_models_dir_override
+        if ai_models_dir_override is not None
+        else (
+            base_data_dir / "ai_models"
+            if data_dir_override is not None
+            else resolve_shared_ai_models_dir()
+        )
+    )
     pkg_root = resolve_package_root()
     resources_dir = pkg_root / "resources"
     return AppPaths(
@@ -69,6 +85,7 @@ def resolve_app_paths(
         backups_dir=base_data_dir / "backups",
         attachments_dir=base_data_dir / "attachments",
         logs_dir=base_data_dir / "logs",
+        ai_models_dir=ai_dir,
         resources_dir=resources_dir,
         branding_dir=resources_dir / "branding",
         fonts_dir=resources_dir / "fonts",

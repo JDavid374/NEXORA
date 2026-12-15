@@ -117,6 +117,22 @@ class SettingsViewModel(BaseViewModel):
     def autoStartOnFirstSession(self) -> bool:
         return bool(self._config.tasks.auto_start_on_first_session)
 
+    @Property(bool, notify=settingsChanged)
+    def minimizeToTrayOnClose(self) -> bool:
+        return bool(self._config.notifications.minimize_to_tray_on_close)
+
+    @Property(bool, notify=settingsChanged)
+    def desktopRemindersEnabled(self) -> bool:
+        return bool(self._config.notifications.desktop_reminders_enabled)
+
+    @Property(int, notify=settingsChanged)
+    def reminderLeadMinutes(self) -> int:
+        return int(self._config.notifications.reminder_lead_minutes)
+
+    @Property(bool, notify=settingsChanged)
+    def notificationsPaused(self) -> bool:
+        return bool(self._config.notifications.notifications_paused)
+
     @Slot(float)
     def setMaxDailyWorkHours(self, hours: float) -> None:
         clamped = max(1.0, min(12.0, round(hours, 1)))
@@ -349,6 +365,50 @@ class SettingsViewModel(BaseViewModel):
             )
         finally:
             self._set_busy(False)
+
+    @Slot(bool)
+    def setMinimizeToTrayOnClose(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._config.notifications.minimize_to_tray_on_close == val:
+            return
+        self._config.notifications.minimize_to_tray_on_close = val
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+        if self._event_bus is not None:
+            self._event_bus.publish(DomainEvent(name="settings.notifications_updated", payload={}))
+
+    @Slot(bool)
+    def setDesktopRemindersEnabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._config.notifications.desktop_reminders_enabled == val:
+            return
+        self._config.notifications.desktop_reminders_enabled = val
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+        if self._event_bus is not None:
+            self._event_bus.publish(DomainEvent(name="settings.notifications_updated", payload={}))
+
+    @Slot(int)
+    def setReminderLeadMinutes(self, minutes: int) -> None:
+        clamped = max(1, min(120, int(minutes)))
+        if self._config.notifications.reminder_lead_minutes == clamped:
+            return
+        self._config.notifications.reminder_lead_minutes = clamped
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+        if self._event_bus is not None:
+            self._event_bus.publish(DomainEvent(name="settings.notifications_updated", payload={}))
+
+    @Slot(bool)
+    def setNotificationsPaused(self, paused: bool) -> None:
+        val = bool(paused)
+        if self._config.notifications.notifications_paused == val:
+            return
+        self._config.notifications.notifications_paused = val
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+        if self._event_bus is not None:
+            self._event_bus.publish(DomainEvent(name="settings.notifications_updated", payload={}))
 
     @Slot()
     def resetToDefaults(self) -> None:

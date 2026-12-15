@@ -905,3 +905,71 @@ class HistorialEstadoORM(Base):
     registrado_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+# --- Fase 5: Intelligence (Recomendaciones proactivas y presupuesto mensual de tokens IA) ---
+
+
+class RecomendacionORM(Base):
+    """Recomendacion proactiva generada por RecommendationEngine (determinista u opcional IA)."""
+
+    __tablename__ = "recomendaciones"
+    __table_args__ = (
+        CheckConstraint(
+            "estado IN ('activa', 'aplicada', 'descartada', 'expirada')",
+            name="ck_recomendaciones_estado",
+        ),
+        CheckConstraint(
+            "prioridad IN ('baja', 'media', 'alta', 'critica')",
+            name="ck_recomendaciones_prioridad",
+        ),
+        Index("ix_recomendaciones_usuario_estado", "usuario_id", "estado"),
+        Index("ix_recomendaciones_clave_dedup", "clave_dedup", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    clave_dedup: Mapped[str] = mapped_column(String(160), nullable=False)
+    categoria: Mapped[str] = mapped_column(String(48), nullable=False)
+    prioridad: Mapped[str] = mapped_column(String(16), nullable=False, default="media")
+    titulo: Mapped[str] = mapped_column(String(220), nullable=False)
+    explicacion: Mapped[str] = mapped_column(Text, nullable=False)
+    motivo_estructurado_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    accion_sugerida: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    accion_tipo: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    accion_payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    estado: Mapped[str] = mapped_column(String(20), nullable=False, default="activa")
+    enriquecida_con_ia: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    creada_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actualizada_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class UsoTokensIAORM(Base):
+    """Registro de consumo de tokens IA para control de presupuesto mensual (`TokenBudgetGuard`)."""
+
+    __tablename__ = "uso_tokens_ia"
+    __table_args__ = (
+        CheckConstraint("prompt_tokens >= 0", name="ck_uso_tokens_ia_prompt"),
+        CheckConstraint("completion_tokens >= 0", name="ck_uso_tokens_ia_completion"),
+        CheckConstraint("total_tokens >= 0", name="ck_uso_tokens_ia_total"),
+        Index("ix_uso_tokens_ia_anio_mes", "anio_mes"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    anio_mes: Mapped[str] = mapped_column(String(7), nullable=False)  # YYYY-MM
+    modo: Mapped[str] = mapped_column(String(24), nullable=False)
+    proveedor: Mapped[str] = mapped_column(String(48), nullable=False)
+    modelo: Mapped[str] = mapped_column(String(120), nullable=False)
+    operacion: Mapped[str] = mapped_column(String(64), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    registrado_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )

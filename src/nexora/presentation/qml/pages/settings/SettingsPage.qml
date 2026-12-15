@@ -411,6 +411,735 @@ ScrollView {
                 }
             }
 
+            // Inteligencia Artificial (Fase 5 — 3 modos mutuamente excluyentes)
+            NexoraCard {
+                id: aiSettingsCard
+                Layout.fillWidth: true
+                title: "Inteligencia Artificial (opcional y desacoplada)"
+                subtitle: "Elige un único modo activo: 100% Determinista (sin IA), IA Local en 1 clic (llama.cpp) o IA en la Nube (API Key en Windows Credential Manager)."
+
+                property string selectedPanelMode: intelligenceVm.aiMode
+                property string selectedLocalProfile: intelligenceVm.localRamProfile
+                property int selectedCloudIndex: {
+                    var presets = intelligenceVm.cloudPresets || []
+                    for (var i = 0; i < presets.length; i++) {
+                        if (presets[i].id === intelligenceVm.cloudProvider) return i
+                    }
+                    return 0
+                }
+                property bool showCloudAdvanced: false
+                property bool showSystemPromptEditor: false
+                property var cloudModelsList: []
+                property bool cloudUsingManualModel: false
+
+                function refreshCloudModelsForIndex(idx) {
+                    var presets = intelligenceVm.cloudPresets || []
+                    var p = (idx >= 0 && idx < presets.length) ? presets[idx] : null
+                    if (!p) {
+                        cloudModelsList = []
+                        cloudUsingManualModel = true
+                        return
+                    }
+                    if (p.id === "custom") {
+                        cloudModelsList = []
+                        cloudUsingManualModel = true
+                        cloudModelField.text = intelligenceVm.cloudProvider === "custom" ? intelligenceVm.cloudModel : ""
+                        return
+                    }
+                    var list = intelligenceVm.getModelsForProvider(p.id)
+                    cloudModelsList = list
+                    var desired = (p.id === intelligenceVm.cloudProvider && intelligenceVm.cloudModel.length > 0)
+                                  ? intelligenceVm.cloudModel
+                                  : p.defaultModel
+                    var foundIdx = list.indexOf(desired)
+                    if (foundIdx >= 0) {
+                        cloudModelCombo.currentIndex = foundIdx
+                        cloudUsingManualModel = false
+                        cloudModelField.text = desired
+                    } else {
+                        cloudModelCombo.currentIndex = Math.max(0, list.length - 1)
+                        cloudUsingManualModel = true
+                        cloudModelField.text = desired
+                    }
+                }
+
+                Component.onCompleted: refreshCloudModelsForIndex(selectedCloudIndex)
+
+                Connections {
+                    target: intelligenceVm
+                    function onAiConfigChanged() {
+                        aiSettingsCard.selectedPanelMode = intelligenceVm.aiMode
+                        aiSettingsCard.selectedLocalProfile = intelligenceVm.localRamProfile
+                        aiSettingsCard.refreshCloudModelsForIndex(cloudProviderCombo.currentIndex)
+                    }
+                }
+
+                // Selector de los 3 modos mutuamente excluyentes
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    NexoraButton {
+                        text: "Desactivada (Offline)"
+                        variant: aiSettingsCard.selectedPanelMode === "disabled" ? "primary" : "secondary"
+                        onClicked: {
+                            aiSettingsCard.selectedPanelMode = "disabled"
+                            intelligenceVm.setModeDisabled()
+                        }
+                    }
+                    NexoraButton {
+                        text: "IA Local (1-Clic)"
+                        variant: aiSettingsCard.selectedPanelMode === "local_sidecar" ? "primary" : "secondary"
+                        onClicked: aiSettingsCard.selectedPanelMode = "local_sidecar"
+                    }
+                    NexoraButton {
+                        text: "IA en la Nube"
+                        variant: aiSettingsCard.selectedPanelMode === "cloud" ? "primary" : "secondary"
+                        onClicked: aiSettingsCard.selectedPanelMode = "cloud"
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    NexoraBadge {
+                        text: intelligenceVm.aiMode === "cloud"
+                              ? ("Activo: Cloud (" + intelligenceVm.cloudProvider.toUpperCase() + ")")
+                              : (intelligenceVm.aiMode === "local_sidecar"
+                                 ? "Activo: IA Local"
+                                 : "Activo: Determinista")
+                        tone: intelligenceVm.aiEnabled ? Theme.intelligenceAccent : Theme.info
+                    }
+                }
+
+                // Panel Modo 0: Desactivada
+                Rectangle {
+                    visible: aiSettingsCard.selectedPanelMode === "disabled"
+                    Layout.fillWidth: true
+                    implicitHeight: disabledInfoCol.implicitHeight + 20
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceSecondary
+
+                    ColumnLayout {
+                        id: disabledInfoCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 4
+                        Text {
+                            text: "Modo 100% determinista offline activo"
+                            font.family: Theme.fontDisplay
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "0 MB de disco o RAM adicionales, 0 tráfico de red. Planner (HiGHS), Calendario, Tasks (SIGA), Recomendaciones, Productividad y Simulador What-If funcionan al 100% sin IA."
+                            font.family: Theme.fontBody
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                // Panel Modo 1: IA Local (llama-server.exe + Qwen 2.5 GGUF)
+                Rectangle {
+                    visible: aiSettingsCard.selectedPanelMode === "local_sidecar"
+                    Layout.fillWidth: true
+                    implicitHeight: localAiCol.implicitHeight + 24
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceSecondary
+
+                    ColumnLayout {
+                        id: localAiCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "RAM detectada: " + Number(intelligenceVm.localRamGb).toFixed(1) + " GB · Modelo recomendado: " + intelligenceVm.localModelLabel
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            NexoraBadge {
+                                text: intelligenceVm.localBinaryInstalled && intelligenceVm.localModelInstalled
+                                      ? (intelligenceVm.localIsRunning ? "Ejecutando" : "Instalado (0 MB idle)")
+                                      : "No instalado"
+                                tone: intelligenceVm.localBinaryInstalled && intelligenceVm.localModelInstalled ? Theme.success : Theme.warning
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Perfil de modelo:"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                Layout.preferredWidth: 140
+                            }
+                            NexoraButton {
+                                text: "Automático"
+                                variant: aiSettingsCard.selectedLocalProfile === "auto" ? "primary" : "secondary"
+                                onClicked: aiSettingsCard.selectedLocalProfile = "auto"
+                            }
+                            NexoraButton {
+                                text: "Eco (0.5B · ~397 MB)"
+                                variant: aiSettingsCard.selectedLocalProfile === "eco" ? "primary" : "secondary"
+                                onClicked: aiSettingsCard.selectedLocalProfile = "eco"
+                            }
+                            NexoraButton {
+                                text: "Estándar (1.5B · ~1.1 GB)"
+                                variant: aiSettingsCard.selectedLocalProfile === "standard" ? "primary" : "secondary"
+                                onClicked: aiSettingsCard.selectedLocalProfile = "standard"
+                            }
+                        }
+
+                        // Progreso de descarga resumible
+                        ColumnLayout {
+                            visible: intelligenceVm.localDownloading
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text {
+                                text: intelligenceVm.localDownloadStage + " (" + intelligenceVm.localDownloadProgress + "%)"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                color: Theme.primary
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 8
+                                radius: 4
+                                color: Theme.border
+                                Rectangle {
+                                    width: parent.width * (intelligenceVm.localDownloadProgress / 100.0)
+                                    height: parent.height
+                                    radius: 4
+                                    color: Theme.primary
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            NexoraButton {
+                                text: "Descargar e instalar (1 clic)"
+                                variant: "primary"
+                                enabled: !intelligenceVm.localDownloading && !intelligenceVm.busy
+                                onClicked: intelligenceVm.downloadLocalSidecar(aiSettingsCard.selectedLocalProfile)
+                            }
+                            NexoraButton {
+                                text: "Activar IA Local"
+                                variant: "secondary"
+                                enabled: intelligenceVm.localBinaryInstalled && intelligenceVm.localModelInstalled && !intelligenceVm.localDownloading
+                                onClicked: intelligenceVm.activateLocalSidecar(aiSettingsCard.selectedLocalProfile, intelligenceVm.localIdleShutdownSeconds)
+                            }
+                            NexoraButton {
+                                visible: intelligenceVm.localIsRunning
+                                text: "Detener motor"
+                                variant: "ghost"
+                                onClicked: intelligenceVm.stopLocalSidecar()
+                            }
+                            NexoraButton {
+                                visible: intelligenceVm.localModelInstalled
+                                text: "Eliminar modelo"
+                                variant: "danger"
+                                onClicked: intelligenceVm.deleteLocalModel(aiSettingsCard.selectedLocalProfile)
+                            }
+                        }
+                    }
+                }
+
+                // Panel Modo 2: IA en la Nube (UX corta estilo Make.com + verificacion 0-token)
+                Rectangle {
+                    visible: aiSettingsCard.selectedPanelMode === "cloud"
+                    Layout.fillWidth: true
+                    implicitHeight: cloudAiCol.implicitHeight + 24
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceSecondary
+
+                    ColumnLayout {
+                        id: cloudAiCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Proveedor:"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: 140
+                            }
+                            NexoraComboBox {
+                                id: cloudProviderCombo
+                                Layout.fillWidth: true
+                                model: intelligenceVm.cloudPresets
+                                textRole: "label"
+                                currentIndex: aiSettingsCard.selectedCloudIndex
+                                onCurrentIndexChanged: {
+                                    aiSettingsCard.selectedCloudIndex = currentIndex
+                                    aiSettingsCard.refreshCloudModelsForIndex(currentIndex)
+                                    cloudApiKeyField.text = ""
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: !(intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex] && intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex].id === "custom")
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Modelo:"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: 140
+                            }
+                            NexoraComboBox {
+                                id: cloudModelCombo
+                                Layout.fillWidth: true
+                                model: aiSettingsCard.cloudModelsList
+                                onCurrentIndexChanged: {
+                                    if (currentIndex < 0 || currentIndex >= aiSettingsCard.cloudModelsList.length) return
+                                    var picked = aiSettingsCard.cloudModelsList[currentIndex]
+                                    if (picked === "Otro modelo (escribir manualmente)...") {
+                                        aiSettingsCard.cloudUsingManualModel = true
+                                    } else {
+                                        aiSettingsCard.cloudUsingManualModel = false
+                                        cloudModelField.text = picked
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: aiSettingsCard.cloudUsingManualModel || (intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex] && intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex].id === "custom")
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Modelo manual:"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                Layout.preferredWidth: 140
+                            }
+                            TextField {
+                                id: cloudModelField
+                                Layout.fillWidth: true
+                                text: intelligenceVm.cloudModel
+                                placeholderText: "Escribe el ID exacto del modelo (ej. gemini-2.5-flash)"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surface; border.width: 1; border.color: Theme.border }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "Nombre conexión:"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: 140
+                            }
+                            TextField {
+                                id: cloudConnNameField
+                                Layout.fillWidth: true
+                                text: intelligenceVm.cloudConnectionName || "Mi conexión IA"
+                                placeholderText: "Ej. Mi Google Gemini"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surface; border.width: 1; border.color: Theme.border }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "API Key (segura):"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: 140
+                            }
+                            TextField {
+                                id: cloudApiKeyField
+                                Layout.fillWidth: true
+                                echoMode: TextInput.Password
+                                placeholderText: {
+                                    var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
+                                    var masked = p ? intelligenceVm.getMaskedApiKeyForProvider(p.id) : ""
+                                    return masked.length > 0 ? (masked + " (deja vacío para conservar)") : "Pega tu API Key aquí (solo escritura)"
+                                }
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                placeholderTextColor: Theme.textSecondary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surface; border.width: 1; border.color: Theme.border }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            NexoraButton {
+                                visible: Boolean(intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex] && intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex].id === "custom")
+                                text: aiSettingsCard.showCloudAdvanced ? "▾ Ocultar URL avanzada" : "▸ Configurar Base URL (HTTPS)"
+                                variant: "ghost"
+                                onClicked: aiSettingsCard.showCloudAdvanced = !aiSettingsCard.showCloudAdvanced
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: {
+                                    var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
+                                    return p ? p.docsHint : ""
+                                }
+                                font.family: Theme.fontBody
+                                font.pixelSize: 11
+                                color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: Boolean(intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex] && intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex].id === "custom")
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text { text: "Base URL (HTTPS):"; font.family: Theme.fontBody; font.pixelSize: 12; color: Theme.textSecondary; Layout.preferredWidth: 140 }
+                                TextField {
+                                    id: cloudBaseUrlField
+                                    Layout.fillWidth: true
+                                    text: intelligenceVm.cloudCustomBaseUrl
+                                    placeholderText: "https://tu-endpoint.ejemplo/v1"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                    color: Theme.textPrimary
+                                    background: Rectangle { radius: Theme.radiusSm; color: Theme.surface; border.width: 1; border.color: Theme.border }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            NexoraButton {
+                                text: "Guardar y probar conexión (0 tokens)"
+                                variant: "primary"
+                                enabled: !intelligenceVm.busy
+                                onClicked: {
+                                    var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
+                                    if (!p) return
+                                    intelligenceVm.saveAndTestCloudConnection(
+                                        p.id,
+                                        cloudConnNameField.text,
+                                        cloudApiKeyField.text,
+                                        cloudModelField.text,
+                                        cloudBaseUrlField.text
+                                    )
+                                    cloudApiKeyField.text = ""
+                                }
+                            }
+
+                            NexoraButton {
+                                text: "Borrar API Key"
+                                variant: "danger"
+                                onClicked: {
+                                    var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
+                                    if (p) intelligenceVm.deleteCloudApiKey(p.id)
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            NexoraBadge {
+                                visible: Boolean(intelligenceVm.lastConnectionTest.tested)
+                                text: intelligenceVm.lastConnectionTest.ok ? "Verificada (0 tokens)" : "Error de conexión"
+                                tone: intelligenceVm.lastConnectionTest.ok ? Theme.success : Theme.error
+                            }
+                        }
+                    }
+                }
+
+                // Gobernanza y presupuesto mensual de tokens
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Text {
+                        text: "Tope mensual de tokens:"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 160
+                    }
+
+                    Repeater {
+                        model: [50000, 200000, 500000, 1000000]
+                        delegate: NexoraButton {
+                            required property int modelData
+                            text: (modelData / 1000) + "k"
+                            variant: intelligenceVm.monthlyTokenLimit === modelData ? "primary" : "secondary"
+                            onClicked: intelligenceVm.updateGovernance(modelData, intelligenceVm.proactiveRecommendationsEnabled)
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Switch {
+                        checked: intelligenceVm.proactiveRecommendationsEnabled
+                        onToggled: intelligenceVm.updateGovernance(intelligenceVm.monthlyTokenLimit, checked)
+                    }
+                    Text {
+                        text: "Recomendaciones proactivas"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+                }
+
+                // System Prompt opcional personalizable (enviado en messages[0] role="system")
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        NexoraButton {
+                            text: aiSettingsCard.showSystemPromptEditor
+                                  ? "▾ Ocultar System Prompt personalizado"
+                                  : "▸ Personalidad y System Prompt (opcional)"
+                            variant: "ghost"
+                            onClicked: aiSettingsCard.showSystemPromptEditor = !aiSettingsCard.showSystemPromptEditor
+                        }
+                        NexoraBadge {
+                            text: intelligenceVm.customSystemPrompt.length > 0 ? "Personalizado" : "Plantilla NEXORA"
+                            tone: intelligenceVm.customSystemPrompt.length > 0 ? Theme.intelligenceAccent : Theme.info
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Rectangle {
+                        visible: aiSettingsCard.showSystemPromptEditor
+                        Layout.fillWidth: true
+                        implicitHeight: sysPromptCol.implicitHeight + 20
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceSecondary
+
+                        ColumnLayout {
+                            id: sysPromptCol
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Se envía en el campo estándar role=\"system\" de /chat/completions. Si queda vacío, NEXORA usa su plantilla base (tono cercano y conciso inspirado en SIGA, sin inventar datos ni horarios)."
+                                font.family: Theme.fontBody
+                                font.pixelSize: 11
+                                color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                            }
+
+                            ScrollView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 115
+                                clip: true
+
+                                TextArea {
+                                    id: customSystemPromptArea
+                                    readonly property int maxChars: 4000
+                                    text: intelligenceVm.customSystemPrompt
+                                    placeholderText: "Opcional: escribe aquí instrucciones de tono o estilo para la IA (vacío = plantilla NEXORA predeterminada)..."
+                                    font.family: Theme.fontBody
+                                    font.pixelSize: 12
+                                    color: Theme.textPrimary
+                                    placeholderTextColor: Theme.textSecondary
+                                    wrapMode: TextArea.Wrap
+                                    onTextChanged: {
+                                        if (text.length > maxChars) {
+                                            var prevPos = cursorPosition
+                                            text = text.substring(0, maxChars)
+                                            cursorPosition = Math.min(prevPos, maxChars)
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: Theme.radiusSm
+                                        color: Theme.surface
+                                        border.width: 1
+                                        border.color: customSystemPromptArea.text.length >= customSystemPromptArea.maxChars
+                                                      ? Theme.error
+                                                      : (parent.activeFocus ? Theme.focus : Theme.border)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    text: customSystemPromptArea.text.length + " / " + customSystemPromptArea.maxChars + " caracteres"
+                                          + (customSystemPromptArea.text.length >= customSystemPromptArea.maxChars ? " · Límite alcanzado" : "")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: customSystemPromptArea.text.length >= 3600 ? Font.DemiBold : Font.Normal
+                                    color: customSystemPromptArea.text.length >= customSystemPromptArea.maxChars
+                                           ? Theme.error
+                                           : (customSystemPromptArea.text.length >= 3600 ? Theme.warning : Theme.textSecondary)
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                NexoraButton {
+                                    text: "Cargar plantilla NEXORA (estilo SIGA)"
+                                    variant: "secondary"
+                                    onClicked: customSystemPromptArea.text = intelligenceVm.defaultSystemPrompt
+                                }
+                                NexoraButton {
+                                    text: "Restaurar por defecto"
+                                    variant: "ghost"
+                                    onClicked: {
+                                        customSystemPromptArea.text = ""
+                                        intelligenceVm.saveCustomSystemPrompt("")
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                                NexoraButton {
+                                    text: "Guardar System Prompt"
+                                    variant: "primary"
+                                    onClicked: intelligenceVm.saveCustomSystemPrompt(customSystemPromptArea.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ejecución en segundo plano (Bandeja del sistema) y recordatorios locales
+            NexoraCard {
+                Layout.fillWidth: true
+                title: "Segundo plano y recordatorios locales"
+                subtitle: "Ejecuta NEXORA en la bandeja del sistema de Windows y recibe avisos 100% offline de clases, sesiones y entregas"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text {
+                        text: "Minimizar a la bandeja al cerrar (X):"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 240
+                    }
+                    Switch {
+                        checked: settingsVm.minimizeToTrayOnClose
+                        onToggled: settingsVm.setMinimizeToTrayOnClose(checked)
+                    }
+                    Text {
+                        text: settingsVm.minimizeToTrayOnClose
+                              ? "Al cerrar con X seguirá activa junto al reloj de Windows"
+                              : "Al cerrar con X pedirá confirmación para salir"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text {
+                        text: "Recordatorios locales automáticos:"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 240
+                    }
+                    Switch {
+                        checked: settingsVm.desktopRemindersEnabled
+                        onToggled: settingsVm.setDesktopRemindersEnabled(checked)
+                    }
+                    Text {
+                        text: settingsVm.desktopRemindersEnabled
+                              ? "Activos para clases, sesiones de estudio y entregas"
+                              : "Desactivados"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text {
+                        text: "Pausar notificaciones:"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 240
+                    }
+                    Switch {
+                        checked: settingsVm.notificationsPaused
+                        onToggled: settingsVm.setNotificationsPaused(checked)
+                    }
+                    NexoraBadge {
+                        text: settingsVm.notificationsPaused ? "Pausadas" : "Activas"
+                        tone: settingsVm.notificationsPaused ? Theme.warning : Theme.success
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: "Anticipación del recordatorio:"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 240
+                    }
+                    Repeater {
+                        model: [5, 10, 15, 30, 60]
+                        delegate: NexoraButton {
+                            required property int modelData
+                            text: modelData + " min"
+                            variant: settingsVm.reminderLeadMinutes === modelData ? "primary" : "secondary"
+                            onClicked: settingsVm.setReminderLeadMinutes(modelData)
+                        }
+                    }
+                }
+            }
+
             // Datos locales y respaldo SQLite WAL
             NexoraCard {
                 Layout.fillWidth: true

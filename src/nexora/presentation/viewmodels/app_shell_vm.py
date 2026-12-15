@@ -29,6 +29,8 @@ class AppShellViewModel(BaseViewModel):
     loadingStateChanged = Signal()
     clockChanged = Signal()
     toastRequested = Signal(str, str, str)
+    trayStateChanged = Signal()
+    minimizeToTrayRequested = Signal()
 
     def __init__(
         self,
@@ -52,6 +54,7 @@ class AppShellViewModel(BaseViewModel):
         self._loading_visible = False
         self._loading_message = ""
         self._loading_progress = -1
+        self._tray_available = False
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -234,6 +237,27 @@ class AppShellViewModel(BaseViewModel):
         self._loading_progress = -1
         self.loadingStateChanged.emit()
 
+    @Property(bool, notify=trayStateChanged)
+    def trayAvailable(self) -> bool:
+        return self._tray_available
+
+    @Property(bool, notify=trayStateChanged)
+    def minimizeToTrayOnClose(self) -> bool:
+        return bool(self._config.notifications.minimize_to_tray_on_close)
+
+    def set_tray_available(self, available: bool) -> None:
+        val = bool(available)
+        if self._tray_available != val:
+            self._tray_available = val
+            self.trayStateChanged.emit()
+
+    def notify_tray_settings_changed(self) -> None:
+        self.trayStateChanged.emit()
+
+    @Slot()
+    def requestMinimizeToTray(self) -> None:
+        self.minimizeToTrayRequested.emit()
+
     @Slot(str, str, str)
     def showToast(self, title: str, message: str = "", level: str = "info") -> None:
         try:
@@ -256,3 +280,4 @@ class AppShellViewModel(BaseViewModel):
         self.windowStateChanged.emit()
         self.sidebarCollapsedChanged.emit()
         self.assisgoDrawerOpenChanged.emit()
+        self.trayStateChanged.emit()

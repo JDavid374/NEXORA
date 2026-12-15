@@ -21,6 +21,7 @@ from nexora.application.dto.tasks_dto import (
     UpdateActivityCommand,
     UpdateJourneyProgressCommand,
 )
+from nexora.application.ports.ai_provider_port import DocumentCondenserPort
 from nexora.application.services.event_bus import DomainEvent
 from nexora.application.use_cases.tasks.export_plan_pdf import (
     ExportPlanPdfUseCase,
@@ -46,6 +47,7 @@ from nexora.domain.entities.tasks import (
     VersionPlan,
 )
 from nexora.domain.enums.domain_enums import (
+    AIMode,
     AttachmentStorageMode,
     JourneyStatus,
     NotificationLevel,
@@ -56,6 +58,7 @@ from nexora.domain.enums.domain_enums import (
     WorkSessionStatus,
 )
 from nexora.domain.services.plan_lifecycle_rules import evaluate_plan_lifecycle
+from nexora.infrastructure.ai.ai_orchestrator import IntelligenceAIService
 from nexora.infrastructure.configuration.schema import NexoraConfig
 from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
 from nexora.presentation.navigation.router import AppRouter
@@ -112,6 +115,7 @@ class TasksViewModel(BaseViewModel):
     selectionChanged = Signal()
     draftExtracted = Signal()
     jumpToCalendarRequested = Signal(str)
+    aiEstimateReady = Signal(int, str, str)
 
     def __init__(
         self,
@@ -126,6 +130,8 @@ class TasksViewModel(BaseViewModel):
         shell_vm: AppShellViewModel,
         notifier: InAppNotifier,
         worker_pool: WorkerPool,
+        ai_service: IntelligenceAIService | None = None,
+        document_condenser: DocumentCondenserPort | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(worker_pool=worker_pool, parent=parent)
@@ -139,6 +145,8 @@ class TasksViewModel(BaseViewModel):
         self._event_bus = event_bus
         self._shell_vm = shell_vm
         self._notifier = notifier
+        self._ai_service = ai_service
+        self._document_condenser = document_condenser
 
         self._view_mode: str = config.tasks.default_view
         self._search_query: str = ""
@@ -643,6 +651,39 @@ class TasksViewModel(BaseViewModel):
         adjunto_modo: str,
         generate_plan_now: bool,
     ) -> None:
+        self.createActivityWithPlanMode(
+            nombre,
+            objetivos,
+            asignatura_id,
+            categoria,
+            prioridad,
+            fecha_entrega_iso,
+            hora_entrega_hhmm,
+            tiempo_estimado_min,
+            notas,
+            adjunto_path,
+            adjunto_modo,
+            "deterministic" if generate_plan_now else "none",
+            adjunto_path,
+        )
+
+    @Slot(str, str, int, str, str, str, str, int, str, str, str, str, str)
+    def createActivityWithPlanMode(
+        self,
+        nombre: str,
+        objetivos: str,
+        asignatura_id: int,
+        categoria: str,
+        prioridad: str,
+        fecha_entrega_iso: str,
+        hora_entrega_hhmm: str,
+        tiempo_estimado_min: int,
+        notas: str,
+        adjunto_path: str,
+        adjunto_modo: str,
+        plan_mode: str,
+        source_doc_path: str = "",
+    ) -> None:
         try:
             due_d = date.fromisoformat(fecha_entrega_iso.strip()[:10])
             due_t = _parse_optional_time(hora_entrega_hhmm)
@@ -681,8 +722,33 @@ class TasksViewModel(BaseViewModel):
                 f"'{created.nombre}' creada (entrega {created.fecha_entrega.isoformat()}).",
                 NotificationLevel.SUCCESS,
             )
-            if generate_plan_now:
-                self.generatePlan(created.id)
+            mode_clean = plan_mode.strip().lower()
+            if mode_clean == "ai":
+                # Si el usuario no conservo el archivo como adjunto pero si lo cargo desde archivo,
+                # condensamos su contenido para pasarlo a la IA sin perder el contexto del documento.
+                extra_doc_ctx = ""
+                if (
+                    att_p is None
+                    and source_doc_path.strip()
+                    and self._document_condenser is not None
+                ):
+                    src_p = _resolve_local_path(source_doc_path)
+                    budget = (
+                        2200
+                        if (self._ai_service is not None and self._ai_service.mode == AIMode.LOCAL_SIDECAR)
+                        else 4500
+                    )
+                    extra_doc_ctx = self._document_condenser.condense_document_for_ai(
+                        src_p,
+                        max_chars=budget,
+                    )
+                self._generate_plan_internal(
+                    created.id,
+                    use_ai=True,
+                    attachment_context_text=extra_doc_ctx,
+                )
+            elif mode_clean == "deterministic":
+                self._generate_plan_internal(created.id, use_ai=False)
         except Exception as exc:
             self._notifier.notify("Error al crear actividad", str(exc), NotificationLevel.ERROR)
 
@@ -735,7 +801,11 @@ class TasksViewModel(BaseViewModel):
                     "Se eliminaron la actividad, su plan y las sesiones agendadas.",
                     NotificationLevel.INFO,
                 )
+            else:
+                # Si la actividad ya habia sido eliminada en BD, sincronizamos la lista en pantalla
+                self.refresh()
         except Exception as exc:
+            self.refresh()
             self._notifier.notify("Error al eliminar actividad", str(exc), NotificationLevel.ERROR)
 
     @Slot(int, str, bool, str)
@@ -850,18 +920,123 @@ class TasksViewModel(BaseViewModel):
         except Exception as exc:
             self._notifier.notify("Error al registrar tiempo", str(exc), NotificationLevel.ERROR)
 
+    # --- Estimacion de esfuerzo (determinista u opt-in IA) ---
+
+    @Slot(str, str, str, str, bool)
+    def estimateWorkloadWithAi(
+        self,
+        nombre: str,
+        categoria: str,
+        objetivos: str,
+        notas: str,
+        use_ai: bool,
+    ) -> None:
+        self.estimateWorkloadWithFile(nombre, categoria, objetivos, notas, "", use_ai)
+
+    @Slot(str, str, str, str, str, bool)
+    def estimateWorkloadWithFile(
+        self,
+        nombre: str,
+        categoria: str,
+        objetivos: str,
+        notas: str,
+        attachment_path: str,
+        use_ai: bool,
+    ) -> None:
+        if self.busy or not nombre.strip():
+            return
+        try:
+            cat_enum = TaskCategory(categoria.strip().lower())
+        except ValueError:
+            cat_enum = TaskCategory.TALLER
+
+        self._set_busy(True)
+        label = "Estimando carga académica con IA..." if use_ai else "Calculando carga estimada..."
+        self._shell_vm.showLoading(label, -1)
+
+        def _work() -> tuple[int, str, str, str]:
+            condensed_doc = ""
+            if attachment_path.strip() and self._document_condenser is not None:
+                budget = (
+                    2200
+                    if (self._ai_service is not None and self._ai_service.mode == AIMode.LOCAL_SIDECAR)
+                    else 4500
+                )
+                condensed_doc = self._document_condenser.condense_document_for_ai(
+                    _resolve_local_path(attachment_path),
+                    max_chars=budget,
+                )
+            if self._ai_service is not None:
+                est = self._ai_service.estimate_workload(
+                    nombre=nombre.strip(),
+                    categoria=cat_enum,
+                    descripcion=notas.strip(),
+                    objetivos=objetivos.strip(),
+                    texto_adjunto=condensed_doc,
+                    use_ai=bool(use_ai),
+                )
+                return est.minutos_estimados, est.complejidad, est.justificacion, est.origen
+            from nexora.infrastructure.ai.ai_orchestrator import deterministic_estimate_workload
+
+            est = deterministic_estimate_workload(
+                nombre=nombre.strip(),
+                categoria=cat_enum,
+                descripcion=notas.strip(),
+                objetivos=objetivos.strip(),
+                texto_adjunto=condensed_doc,
+            )
+            return est.minutos_estimados, est.complejidad, est.justificacion, est.origen
+
+        def _on_ok(res: tuple[int, str, str, str]) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            minutos, complejidad, justif, origen = res
+            self.aiEstimateReady.emit(minutos, complejidad, justif)
+            self._notifier.notify(
+                f"Carga estimada ({'IA' if origen == 'ia' else 'Determinista'}): {minutos} min",
+                f"Complejidad {complejidad} · {justif}",
+                NotificationLevel.INFO,
+            )
+
+        def _on_err(err: str) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            self._notifier.notify("Error al estimar carga", err, NotificationLevel.ERROR)
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
     # --- Plan de desarrollo, Reorganizacion 12 pasos y Exportacion PDF ---
 
     @Slot(int)
     def generatePlan(self, activity_id: int) -> None:
+        self.generatePlanWithAi(int(activity_id), False)
+
+    @Slot(int, bool)
+    def generatePlanWithAi(self, activity_id: int, use_ai: bool) -> None:
+        self._generate_plan_internal(int(activity_id), use_ai=bool(use_ai))
+
+    def _generate_plan_internal(
+        self,
+        activity_id: int,
+        *,
+        use_ai: bool,
+        attachment_context_text: str = "",
+    ) -> None:
         if self.busy or int(activity_id) < 0:
             return
         self._set_busy(True)
-        self._shell_vm.showLoading("Generando plan determinista y agendando sesiones...", -1)
+        loading_msg = (
+            "Estructurando plan con IA y agendando sesiones deterministicamente..."
+            if use_ai
+            else "Generando plan determinista y agendando sesiones..."
+        )
+        self._shell_vm.showLoading(loading_msg, -1)
         cmd = GeneratePlanCommand(
             actividad_id=int(activity_id),
             daily_load=build_daily_load_settings_snapshot(self._config),
             margin_table=build_margin_policy_table(self._config),
+            use_ai=bool(use_ai),
+            attachment_context_text=attachment_context_text,
         )
 
         def _work() -> PlanOperationResult:
@@ -877,10 +1052,12 @@ class TasksViewModel(BaseViewModel):
                 if res.warnings
                 else ""
             )
+            ai_tag = " (IA)" if res.ai_used else ""
+            extra_ai = f" · {res.ai_notes}" if res.ai_notes else ""
             self._notifier.notify(
-                f"Plan v{res.version.numero_version} generado",
+                f"Plan v{res.version.numero_version}{ai_tag} generado",
                 f"{len(res.version.jornadas)} jornada(s), {res.sessions_created} sesión(es) "
-                f"agendada(s) (meta {res.margin_info.fecha_meta_planificacion.isoformat()}){warn_txt}",
+                f"agendada(s) (meta {res.margin_info.fecha_meta_planificacion.isoformat()}){warn_txt}{extra_ai}",
                 NotificationLevel.WARNING if res.warnings else NotificationLevel.SUCCESS,
             )
 
@@ -902,12 +1079,40 @@ class TasksViewModel(BaseViewModel):
         completed_journey_ids: list[Any],
         completed_instruction_ids: list[Any],
     ) -> None:
+        self.reorganizePlanDetailedWithAi(
+            int(activity_id),
+            motivo,
+            int(extra_logged_minutes),
+            int(extra_logged_jornada_id),
+            extra_notes,
+            completed_journey_ids,
+            completed_instruction_ids,
+            False,
+        )
+
+    @Slot(int, str, int, int, str, list, list, bool)
+    def reorganizePlanDetailedWithAi(
+        self,
+        activity_id: int,
+        motivo: str,
+        extra_logged_minutes: int,
+        extra_logged_jornada_id: int,
+        extra_notes: str,
+        completed_journey_ids: list[Any],
+        completed_instruction_ids: list[Any],
+        use_ai: bool,
+    ) -> None:
         if self.busy or int(activity_id) < 0:
             return
         if not self._guard_current_version("reorganizar el plan"):
             return
         self._set_busy(True)
-        self._shell_vm.showLoading("Reorganizando plan (preservando avances y versiones)...", -1)
+        loading_msg = (
+            "Reorganizando plan con diagnóstico IA y preservando avances..."
+            if use_ai
+            else "Reorganizando plan (preservando avances y versiones)..."
+        )
+        self._shell_vm.showLoading(loading_msg, -1)
         cmd = ReorganizePlanCommand(
             actividad_id=int(activity_id),
             motivo_cambio=motivo.strip() or "Reorganización determinista de plan",
@@ -920,6 +1125,7 @@ class TasksViewModel(BaseViewModel):
                 int(extra_logged_jornada_id) if int(extra_logged_jornada_id) >= 0 else None
             ),
             extra_notes=extra_notes,
+            use_ai=bool(use_ai),
         )
 
         def _work() -> PlanOperationResult:
@@ -935,10 +1141,11 @@ class TasksViewModel(BaseViewModel):
                 if res.esfuerzo_sin_horario_min > 0
                 else "."
             )
+            ai_suffix = f" · {res.ai_notes}" if res.ai_notes else ""
             self._notifier.notify(
                 f"Plan reorganizado a v{res.version.numero_version}",
                 f"Avances preservados · {res.sessions_created} sesión(es) reprogramada(s) "
-                f"(meta {res.margin_info.fecha_meta_planificacion.isoformat()}){unsched_txt}",
+                f"(meta {res.margin_info.fecha_meta_planificacion.isoformat()}){unsched_txt}{ai_suffix}",
                 NotificationLevel.WARNING if res.esfuerzo_sin_horario_min > 0 else NotificationLevel.SUCCESS,
             )
 

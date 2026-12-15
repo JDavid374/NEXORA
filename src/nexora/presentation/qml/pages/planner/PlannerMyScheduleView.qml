@@ -10,7 +10,11 @@ ColumnLayout {
 
     spacing: Theme.spaceMd
 
-    property int viewMode: 0 // 0 = Semanal, 1 = Diaria, 2 = Detalle y Editor manual
+    property int viewMode: appRouter ? appRouter.getSubTab("planner:my_schedule") : 0 // 0 = Semanal, 1 = Diaria, 2 = Detalle y Editor manual
+    onViewModeChanged: {
+        if (appRouter)
+            appRouter.setSubTab("planner:my_schedule", viewMode)
+    }
     property string pdfPageFormat: "LETTER"
     property var selectedClassDetail: null
     property int pendingDeleteManualGroupId: -1
