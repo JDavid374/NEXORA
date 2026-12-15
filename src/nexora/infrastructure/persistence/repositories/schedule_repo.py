@@ -7,7 +7,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from nexora.domain.entities.academic import compute_session_fingerprint
@@ -30,6 +30,7 @@ from nexora.domain.exceptions.errors import DomainValidationError, PersistenceEr
 from nexora.domain.rules.overlap_rules import validate_schedule_groups
 from nexora.infrastructure.persistence.database.orm_models import (
     AsignaturaORM,
+    BorradorGeneracionHorarioORM,
     CoincidenciaHistoricaORM,
     DocenteORM,
     GrupoORM,
@@ -714,6 +715,7 @@ class ScheduleRepository:
         sessions_spec: Sequence[tuple[int, int, int]] = (),
         docente_nombre: str = "",
         ubicacion_nombre: str = "",
+        session_details: Sequence[tuple[int, int, int, str, str, str]] | None = None,
     ) -> CandidateGroup:
         """Crea una asignatura/grupo manual (ej. electiva o proyecto de grado) dentro del periodo."""
         clean_code = codigo.strip().upper()
@@ -770,47 +772,63 @@ class ScheduleRepository:
         self._session.add(grp)
         self._session.flush()
 
-        # Ubicacion (opcional -> NREF si queda en blanco)
-        clean_ubi = ubicacion_nombre.strip().upper() or "NREF"
-        is_nref = clean_ubi == "NREF"
-        ubi = self._session.scalar(
-            select(UbicacionORM).where(UbicacionORM.nombre_canonico == clean_ubi)
-        )
-        if ubi is None:
-            ubi = UbicacionORM(
-                nombre_original=clean_ubi,
-                nombre_canonico=clean_ubi,
-                zona_sede=(
-                    LocationZone.SIN_RECURSO.value
-                    if is_nref
-                    else LocationZone.CAMPUS_PRINCIPAL.value
-                ),
-                es_nref=is_nref,
+        def _get_or_create_location(raw_name: str) -> tuple[UbicacionORM, str]:
+            clean_u = raw_name.strip().upper() or "NREF"
+            is_nr = clean_u == "NREF"
+            found = self._session.scalar(
+                select(UbicacionORM).where(UbicacionORM.nombre_canonico == clean_u)
             )
-            self._session.add(ubi)
-            self._session.flush()
+            if found is None:
+                found = UbicacionORM(
+                    nombre_original=clean_u,
+                    nombre_canonico=clean_u,
+                    zona_sede=(
+                        LocationZone.SIN_RECURSO.value
+                        if is_nr
+                        else LocationZone.CAMPUS_PRINCIPAL.value
+                    ),
+                    es_nref=is_nr,
+                )
+                self._session.add(found)
+                self._session.flush()
+            return found, clean_u
 
-        # Docente (opcional)
-        docente_orm: DocenteORM | None = None
-        clean_doc = docente_nombre.strip()
-        if clean_doc:
-            doc_slug = re.sub(r"[^A-Z0-9]+", "_", clean_doc.upper()).strip("_")[:24] or "MANUAL"
-            doc_ident = f"MAN-{doc_slug}"
-            docente_orm = self._session.scalar(
+        def _get_or_create_teacher(raw_id: str, raw_name: str) -> DocenteORM | None:
+            clean_id = raw_id.strip()
+            clean_n = raw_name.strip()
+            if not clean_id and not clean_n:
+                return None
+            doc_ident = clean_id or (
+                f"MAN-{re.sub(r'[^A-Z0-9]+', '_', clean_n.upper()).strip('_')[:24] or 'MANUAL'}"
+            )
+            found = self._session.scalar(
                 select(DocenteORM).where(DocenteORM.identificacion == doc_ident)
             )
-            if docente_orm is None:
-                docente_orm = DocenteORM(
+            if found is None:
+                found = DocenteORM(
                     identificacion=doc_ident,
-                    nombre_completo=clean_doc,
-                    origen_registro="manual",
+                    nombre_completo=clean_n or doc_ident,
+                    origen_registro="oficial" if clean_id else "manual",
                 )
-                self._session.add(docente_orm)
+                self._session.add(found)
                 self._session.flush()
+            return found
 
-        for ordinal, (dia, ini_min, fin_min) in enumerate(sessions_spec):
+        if session_details is not None:
+            resolved_sessions = list(session_details)
+        else:
+            resolved_sessions = [
+                (dia, ini_min, fin_min, ubicacion_nombre, "", docente_nombre)
+                for (dia, ini_min, fin_min) in sessions_spec
+            ]
+
+        for ordinal, (dia, ini_min, fin_min, s_room, s_doc_id, s_doc_name) in enumerate(
+            resolved_sessions
+        ):
             if not (1 <= dia <= 7 and 0 <= ini_min < fin_min <= 1440):
                 continue
+            ubi, clean_ubi = _get_or_create_location(s_room or ubicacion_nombre)
+            docente_orm = _get_or_create_teacher(s_doc_id, s_doc_name or docente_nombre)
             raw_txt = f"{ini_min // 60:02d}:{ini_min % 60:02d} - {fin_min // 60:02d}:{fin_min % 60:02d}"
             fp = compute_session_fingerprint(
                 dia_semana=dia,
@@ -854,3 +872,122 @@ class ScheduleRepository:
         self._session.flush()
         loaded = self.load_groups_by_ids([int(grp.id)])
         return loaded[0]
+
+    def ensure_period_for_schedule_import(
+        self,
+        *,
+        periodo_codigo: str,
+        programa: str = "",
+    ) -> int:
+        clean_code = periodo_codigo.strip() or "2026-2"
+        existing = self._session.scalar(
+            select(PeriodoAcademicoORM).where(PeriodoAcademicoORM.codigo == clean_code)
+        )
+        if existing is not None:
+            return int(existing.id)
+        m_code = re.match(r"^(\d{4})-([12])$", clean_code)
+        anio = int(m_code.group(1)) if m_code else 2026
+        sem = int(m_code.group(2)) if m_code else 2
+        has_target = (
+            self._session.scalar(
+                select(PeriodoAcademicoORM.id).where(PeriodoAcademicoORM.es_objetivo.is_(True))
+            )
+            is not None
+        )
+        period = PeriodoAcademicoORM(
+            codigo=clean_code,
+            anio=anio,
+            semestre=sem,
+            programa=programa.strip() or "IMPORTADO DESDE PDF",
+            pensum="PDF-IMPORT",
+            unidad_regional="VALLEDUPAR",
+            es_objetivo=not has_target,
+            es_historico=False,
+        )
+        self._session.add(period)
+        self._session.flush()
+        return int(period.id)
+
+    def delete_manual_group(self, grupo_id: int) -> dict[str, Any]:
+        """Elimina permanentemente un grupo/asignatura creado a mano (es_override_manual=True)."""
+        grp = self._session.scalar(
+            select(GrupoORM)
+            .where(GrupoORM.id == grupo_id)
+            .options(selectinload(GrupoORM.asignatura))
+        )
+        if grp is None:
+            raise PersistenceError(f"Grupo no encontrado: id={grupo_id}")
+        if not grp.es_override_manual:
+            raise DomainValidationError(
+                "Solo se pueden eliminar permanentemente asignaturas/grupos creados manualmente.",
+                code="MANUAL_GROUP_DELETE_FORBIDDEN",
+            )
+
+        periodo_id = int(grp.periodo_id)
+        asig_id = int(grp.asignatura_id)
+        code = grp.asignatura.codigo if grp.asignatura is not None else ""
+        name = grp.asignatura.nombre if grp.asignatura is not None else code
+        canon = grp.codigo_canonico
+
+        # Desvincular de cualquier VersionHorarioGrupo que lo referencie (solo para grupos manuales)
+        self._session.execute(
+            delete(VersionHorarioGrupoORM).where(VersionHorarioGrupoORM.grupo_id == grupo_id)
+        )
+        self._session.delete(grp)
+        self._session.flush()
+
+        # Si la asignatura manual quedo sin grupos en ningun periodo, eliminarla tambien
+        remaining_groups = self._session.scalar(
+            select(func.count(GrupoORM.id)).where(GrupoORM.asignatura_id == asig_id)
+        )
+        if int(remaining_groups or 0) == 0:
+            asig = self._session.get(AsignaturaORM, asig_id)
+            if asig is not None:
+                self._session.delete(asig)
+                self._session.flush()
+
+        return {
+            "grupo_id": grupo_id,
+            "periodo_id": periodo_id,
+            "asignatura_codigo": code,
+            "asignatura_nombre": name,
+            "codigo_canonico": canon,
+        }
+
+    def save_generation_draft(self, periodo_id: int, state: dict[str, Any]) -> None:
+        if periodo_id <= 0:
+            return
+        if self._session.get(PeriodoAcademicoORM, periodo_id) is None:
+            return
+        serialized = json.dumps(state, ensure_ascii=False)
+        existing = self._session.get(BorradorGeneracionHorarioORM, periodo_id)
+        if existing is None:
+            self._session.add(
+                BorradorGeneracionHorarioORM(
+                    periodo_id=periodo_id,
+                    estado_json=serialized,
+                )
+            )
+        else:
+            existing.estado_json = serialized
+        self._session.flush()
+
+    def load_generation_draft(self, periodo_id: int) -> dict[str, Any] | None:
+        if periodo_id <= 0:
+            return None
+        row = self._session.get(BorradorGeneracionHorarioORM, periodo_id)
+        if row is None:
+            return None
+        try:
+            data = json.loads(row.estado_json or "{}")
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def delete_generation_draft(self, periodo_id: int) -> None:
+        if periodo_id <= 0:
+            return
+        row = self._session.get(BorradorGeneracionHorarioORM, periodo_id)
+        if row is not None:
+            self._session.delete(row)
+            self._session.flush()

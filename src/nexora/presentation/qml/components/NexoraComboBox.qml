@@ -68,11 +68,27 @@ ComboBox {
         padding: 4
 
         contentItem: ListView {
+            id: comboList
             clip: true
             implicitHeight: contentHeight
             model: control.popup.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
+            boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator {}
+
+            // Mantener precision fina (~1-2 filas por tic) en selectores desplegables de hora/CRUD
+            // pese a la mayor sensibilidad global de scroll en paneles grandes.
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: function(event) {
+                    var delta = event.angleDelta.y
+                    if (delta === 0) return
+                    var step = (delta / 120.0) * 40
+                    var maxY = Math.max(0, comboList.contentHeight - comboList.height)
+                    comboList.contentY = Math.max(0, Math.min(maxY, comboList.contentY - step))
+                    event.accepted = true
+                }
+            }
         }
 
         background: Rectangle {

@@ -12,7 +12,7 @@ from nexora.application.dto.schedule_dto import (
     SavedScheduleResult,
 )
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
-from nexora.application.services.event_bus import EventBus
+from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.application.use_cases.planner.save_schedule_version import make_schedule_updated_event
 from nexora.domain.entities.schedule import (
     CandidateGroup,
@@ -446,3 +446,22 @@ class EditScheduleUseCase:
             )
             uow.commit()
         return grp
+
+    def delete_manual_group(self, grupo_id: int) -> dict[str, object]:
+        """Elimina permanentemente un grupo/asignatura manual y notifica a todos los modulos."""
+        with self._uow_factory() as uow:
+            info = uow.schedule_repo.delete_manual_group(int(grupo_id))
+            uow.commit()
+        self._event_bus.publish(
+            DomainEvent(
+                name="planner.offer_imported",
+                payload={"periodo_id": info["periodo_id"], "deleted_manual_group_id": grupo_id},
+            )
+        )
+        self._event_bus.publish(
+            DomainEvent(
+                name="planner.schedule_updated",
+                payload={"periodo_id": info["periodo_id"], "deleted_manual_group_id": grupo_id},
+            )
+        )
+        return dict(info)

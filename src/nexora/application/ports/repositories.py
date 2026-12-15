@@ -170,7 +170,23 @@ class ScheduleRepositoryPort(Protocol):
         sessions_spec: Sequence[tuple[int, int, int]] = (),
         docente_nombre: str = "",
         ubicacion_nombre: str = "",
+        session_details: Sequence[tuple[int, int, int, str, str, str]] | None = None,
     ) -> CandidateGroup: ...
+
+    def ensure_period_for_schedule_import(
+        self,
+        *,
+        periodo_codigo: str,
+        programa: str = "",
+    ) -> int: ...
+
+    def delete_manual_group(self, grupo_id: int) -> dict[str, Any]: ...
+
+    def save_generation_draft(self, periodo_id: int, state: dict[str, Any]) -> None: ...
+
+    def load_generation_draft(self, periodo_id: int) -> dict[str, Any] | None: ...
+
+    def delete_generation_draft(self, periodo_id: int) -> None: ...
 
 
 class CalendarRepositoryPort(Protocol):

@@ -103,3 +103,58 @@ class ExportSchedulePdfCommand:
     output_dir: Path | None = None
     page_format: str = "LETTER"
     timezone_name: str = "America/Bogota"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedImportedSession:
+    """Sesion horaria normalizada extraida de un PDF de horario (Academusoft o NEXORA)."""
+
+    dia_semana: int
+    hora_inicio_min: int
+    hora_fin_min: int
+    ubicacion_nombre: str = "NREF"
+    docente_identificacion: str = ""
+    docente_nombre: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedImportedSubjectGroup:
+    """Asignatura + grupo + sesiones extraidos desde un PDF de horario."""
+
+    asignatura_codigo: str
+    asignatura_nombre: str
+    codigo_canonico: str
+    sesiones: tuple[ParsedImportedSession, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedSchedulePdfDocument:
+    """Resultado estructurado del parser de horarios PDF (Academusoft Horario Estudiante / NEXORA)."""
+
+    source_format: str  # "academusoft_student_schedule" | "nexora_schedule_matrix"
+    titulo_sugerido: str
+    programa: str = ""
+    periodo_codigo: str = ""
+    estudiante_nombre: str = ""
+    grupos: tuple[ParsedImportedSubjectGroup, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class ImportScheduleFromPdfCommand:
+    pdf_path: Path
+    periodo_id: int | None = None
+    nombre_horario: str = ""
+    tipo_estado: ScheduleStatus = ScheduleStatus.PLANIFICADO
+
+
+@dataclass(slots=True)
+class ImportScheduleFromPdfResult:
+    horario: Horario
+    version: VersionHorario
+    source_format: str
+    imported_subjects_count: int
+    imported_sessions_count: int
+    matched_existing_groups_count: int
+    created_groups_count: int
+    warnings: tuple[str, ...] = ()

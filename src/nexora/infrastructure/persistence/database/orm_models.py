@@ -427,6 +427,20 @@ class VersionHorarioGrupoORM(Base):
     grupo: Mapped[GrupoORM] = relationship()
 
 
+class BorradorGeneracionHorarioORM(Base):
+    """Persistencia por periodo del estado y resultados de generacion HiGHS entre reinicios."""
+
+    __tablename__ = "borradores_generacion_horario"
+
+    periodo_id: Mapped[int] = mapped_column(
+        ForeignKey("periodos_academicos.id", ondelete="CASCADE"), primary_key=True
+    )
+    estado_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
 # --- Fase 3: Calendario unificado, disponibilidad y capacidad diaria ---
 
 

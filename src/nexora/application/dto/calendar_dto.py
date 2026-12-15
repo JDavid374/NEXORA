@@ -123,6 +123,14 @@ class DailyLoadSettingsSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class CalendarScheduleOption:
+    horario_id: int
+    nombre: str
+    periodo_codigo: str
+    tipo_estado: str
+
+
+@dataclass(frozen=True, slots=True)
 class CalendarRangeSnapshot:
     start_day: date
     end_day: date
@@ -131,6 +139,9 @@ class CalendarRangeSnapshot:
     occurrences: tuple[CalendarOccurrence, ...]
     daily_summaries: tuple[DailyAvailabilitySummary, ...]
     capacity_overrides: tuple[CapacidadDiaria, ...]
+    active_schedule_id: int | None = None
+    active_schedule_status: str = ""
+    available_schedules: tuple[CalendarScheduleOption, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from nexora.application.dto.calendar_dto import (
     CalendarRangeSnapshot,
+    CalendarScheduleOption,
     DailyLoadSettingsSnapshot,
     DashboardOverviewSnapshot,
 )
@@ -50,9 +51,17 @@ class QueryCalendarAvailabilityUseCase:
     def __init__(self, uow_factory: Callable[[], UnitOfWorkPort]) -> None:
         self._uow_factory = uow_factory
 
-    def _select_active_schedule(self, schedules: list[Horario]) -> Horario | None:
+    def _select_active_schedule(
+        self,
+        schedules: list[Horario],
+        horario_id_override: int | None = None,
+    ) -> Horario | None:
         if not schedules:
             return None
+        if horario_id_override is not None:
+            matched = next((s for s in schedules if s.id == horario_id_override), None)
+            if matched is not None:
+                return matched
         enrolled = [s for s in schedules if s.tipo_estado == ScheduleStatus.MATRICULADO]
         if enrolled:
             return enrolled[0]
@@ -66,15 +75,21 @@ class QueryCalendarAvailabilityUseCase:
         start_day: date,
         end_day: date,
         settings: DailyLoadSettingsSnapshot,
+        *,
+        horario_id_override: int | None = None,
     ) -> CalendarRangeSnapshot:
         """Retorna ocurrencias unificadas y disponibilidad diaria en [start_day, end_day]."""
         with self._uow_factory() as uow:
             schedules = uow.schedule_repo.list_schedules()
-            active_sched = self._select_active_schedule(schedules)
+            active_sched = self._select_active_schedule(
+                schedules, horario_id_override=horario_id_override
+            )
             active_groups: list[CandidateGroup] = []
             active_overrides: dict[int, GroupOverride] = {}
             active_schedule_name = ""
             active_period_code = ""
+            active_schedule_id: int | None = None
+            active_schedule_status = ""
 
             if active_sched is not None and active_sched.version_activa_id is not None:
                 ver = uow.schedule_repo.get_version_detailed(active_sched.version_activa_id)
@@ -83,6 +98,19 @@ class QueryCalendarAvailabilityUseCase:
                     active_overrides = dict(ver.overrides)
                     active_schedule_name = active_sched.nombre
                     active_period_code = active_sched.periodo_codigo
+                    active_schedule_id = active_sched.id
+                    active_schedule_status = active_sched.tipo_estado.value
+
+            schedule_options = tuple(
+                CalendarScheduleOption(
+                    horario_id=int(s.id),
+                    nombre=s.nombre,
+                    periodo_codigo=s.periodo_codigo,
+                    tipo_estado=s.tipo_estado.value,
+                )
+                for s in schedules
+                if s.id is not None
+            )
 
             persisted_events = uow.calendar_repo.list_events()
             capacities = uow.calendar_repo.list_daily_capacities()
@@ -117,6 +145,9 @@ class QueryCalendarAvailabilityUseCase:
             occurrences=tuple(all_occs),
             daily_summaries=tuple(summaries),
             capacity_overrides=tuple(capacities),
+            active_schedule_id=active_schedule_id,
+            active_schedule_status=active_schedule_status,
+            available_schedules=schedule_options,
         )
 
     def query_dashboard_overview(

@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 from nexora.domain.entities.schedule import (
     CandidateGroup,
+    ForbiddenTimeWindow,
+    InfeasibilitySuggestion,
     ScheduleAlternative,
     ScheduleGenerationResult,
     SchedulePreferences,
@@ -258,22 +260,56 @@ def _soft_time_out_of_range_minutes(
     return penalty_min
 
 
+def _subject_label(code: str, name_by_code: dict[str, str]) -> str:
+    """Devuelve 'Nombre (CODIGO)' cuando se conoce el nombre de la asignatura."""
+    clean = code.strip().upper()
+    name = name_by_code.get(clean, "").strip()
+    if name:
+        return f"{name} ({clean})"
+    return clean
+
+
+def _group_teacher_ids(group: CandidateGroup) -> set[str]:
+    ids = {
+        did.strip().upper()
+        for s in group.sesiones
+        for did in s.docente_ids_oficiales
+        if did.strip()
+    }
+    if not ids and group.docente_inferido_id:
+        ids.add(group.docente_inferido_id.strip().upper())
+    return ids
+
+
 def _evaluate_alternative_metrics_and_sacrifices(
     selected_groups: Sequence[CandidateGroup],
     prefs: SchedulePreferences,
     *,
     requested_subjects: Sequence[str],
     es_parcial: bool,
-) -> tuple[float, list[str], str, dict[str, float | int | bool]]:
-    """Calcula puntaje normalizado 0-100, metricas reales y explicacion humana de sacrificios."""
+    all_groups_by_id: dict[int, CandidateGroup] | None = None,
+    subject_names: dict[str, str] | None = None,
+) -> tuple[float, list[str], str, dict[str, float | int | bool], list[InfeasibilitySuggestion]]:
+    """Calcula puntaje normalizado 0-100, metricas reales, sacrificios y acciones sugeridas."""
     selected_by_subj = {g.asignatura_codigo.upper(): g for g in selected_groups}
+    name_map: dict[str, str] = dict(subject_names or {})
+    for g in selected_groups:
+        name_map.setdefault(g.asignatura_codigo.upper(), g.asignatura_nombre)
+    if all_groups_by_id:
+        for g in all_groups_by_id.values():
+            name_map.setdefault(g.asignatura_codigo.upper(), g.asignatura_nombre)
+
     sacrificios: list[str] = []
     highlights: list[str] = []
+    action_suggestions: list[InfeasibilitySuggestion] = []
 
     # 1. Cobertura de asignaturas
     missing = [s for s in requested_subjects if s not in selected_by_subj]
     if missing:
-        sacrificios.append(f"Asignaturas sin ubicar (solución parcial): {', '.join(missing)}.")
+        missing_labels = [_subject_label(s, name_map) for s in missing]
+        sacrificios.append(
+            f"Asignaturas sin ubicar (solución parcial): {', '.join(missing_labels)}."
+        )
 
     # 2. Preferencias de docentes
     prefs_by_subj: dict[str, list[TeacherPreference]] = defaultdict(list)
@@ -293,6 +329,7 @@ def _evaluate_alternative_metrics_and_sacrifices(
             continue
         doc_pref_total += 1
         grp = selected_by_subj[subj]
+        s_lbl = _subject_label(subj, name_map)
         # El filtro duro acepta docentes elegidos explicitamente sin importar la confianza de la inferencia,
         # por lo que la evaluacion debe usar exactamente el mismo criterio (HALLAZGO-05).
         if any(
@@ -317,15 +354,93 @@ def _evaluate_alternative_metrics_and_sacrifices(
             if preferred_only:
                 doc_alt_met += 1
                 sacrificios.append(
-                    f"{subj}: asignado docente alternativo (no el preferido principal)."
+                    f"{s_lbl}: asignado docente alternativo (no el preferido principal)."
                 )
             else:
                 doc_pref_met += 1
         else:
-            sacrificios.append(f"{subj}: no fue posible asignar el docente preferido.")
+            sacrificios.append(f"{s_lbl}: no fue posible asignar el docente preferido.")
 
     if doc_pref_total > 0:
         highlights.append(f"Cumple {doc_pref_met}/{doc_pref_total} docentes preferidos")
+
+    # 2b. Preferencias de grupo especifico (Caso 4: jerarquia en cascada + explicacion)
+    pref_group_total = 0
+    pref_group_met = 0
+    groups_lookup = all_groups_by_id or {}
+    for pref_gid in prefs.preferred_group_ids:
+        pref_g = groups_lookup.get(int(pref_gid))
+        if pref_g is None:
+            continue
+        subj = pref_g.asignatura_codigo.upper()
+        if subj not in selected_by_subj:
+            continue
+        pref_group_total += 1
+        chosen_g = selected_by_subj[subj]
+        if chosen_g.grupo_id == pref_g.grupo_id:
+            pref_group_met += 1
+            continue
+
+        s_lbl = _subject_label(subj, name_map)
+        same_teacher = bool(_group_teacher_ids(pref_g) & _group_teacher_ids(chosen_g))
+        clashing_others = [
+            other
+            for other in selected_groups
+            if other.asignatura_codigo.upper() != subj
+            and groups_conflict(
+                pref_g,
+                other,
+                min_gap_min=prefs.min_gap_between_classes_minutes,
+                campus_buffer_min=prefs.campus_transition_buffer_minutes,
+                use_inferred_zones=True,
+            )
+            is not None
+        ]
+        if clashing_others:
+            other_txt = ", ".join(
+                f"{_subject_label(o.asignatura_codigo, name_map)} (G{o.codigo_canonico})"
+                for o in clashing_others[:2]
+            )
+            reason_suffix = f" por cruce con {other_txt}"
+        else:
+            reason_suffix = " por restricciones o disponibilidad global"
+
+        same_doc_txt = " (mismo docente)" if same_teacher else ""
+        sacr_msg = (
+            f"{s_lbl}: se usó G{chosen_g.codigo_canonico}{same_doc_txt} en lugar del grupo "
+            f"preferido G{pref_g.codigo_canonico}{reason_suffix}."
+        )
+        sacrificios.append(sacr_msg)
+
+        for other in clashing_others[:1]:
+            other_code = other.asignatura_codigo.upper()
+            other_lbl = _subject_label(other_code, name_map)
+            if prefs_by_subj.get(other_code):
+                action_suggestions.append(
+                    InfeasibilitySuggestion(
+                        codigo_accion="RELAX_TEACHER_FILTER",
+                        mensaje_problema=sacr_msg,
+                        sugerencia_texto=(
+                            f"Liberar docente de {other_lbl} para intentar mantener "
+                            f"{s_lbl} G{pref_g.codigo_canonico}"
+                        ),
+                        parametros={"asignatura_codigo": other_code},
+                    )
+                )
+        action_suggestions.append(
+            InfeasibilitySuggestion(
+                codigo_accion="LOCK_PREFERRED_GROUP",
+                mensaje_problema=sacr_msg,
+                sugerencia_texto=f"Fijar {s_lbl} G{pref_g.codigo_canonico} (obligatorio) y recalcular",
+                parametros={
+                    "grupo_id": pref_g.grupo_id,
+                    "asignatura_codigo": subj,
+                },
+            )
+        )
+
+    if pref_group_total > 0:
+        highlights.append(f"Cumple {pref_group_met}/{pref_group_total} grupos preferidos")
 
     # 3. Dias de asistencia, sabado, huecos muertos y cambios de zona
     sessions_by_day: dict[int, list[tuple[int, int, LocationZone]]] = defaultdict(list)
@@ -411,6 +526,9 @@ def _evaluate_alternative_metrics_and_sacrifices(
     if doc_pref_total > 0:
         unmet = doc_pref_total - doc_pref_met - 0.5 * doc_alt_met
         score -= (unmet / doc_pref_total) * 24.0
+    if pref_group_total > 0:
+        unmet_grp = pref_group_total - pref_group_met
+        score -= (unmet_grp / pref_group_total) * 16.0
     if has_saturday and prefs.avoid_saturdays:
         score -= (prefs.avoid_saturdays_weight / 100.0) * 14.0
     score -= min(18.0, (soft_out_min / 60.0) * 4.0)
@@ -432,10 +550,12 @@ def _evaluate_alternative_metrics_and_sacrifices(
         "cambios_zona": zone_changes,
         "docentes_preferidos_cumplidos": doc_pref_met,
         "docentes_preferidos_totales": doc_pref_total,
+        "grupos_preferidos_cumplidos": pref_group_met,
+        "grupos_preferidos_totales": pref_group_total,
         "upc_dia_exclusivo": upc_exclusive_day_met,
         "minutos_fuera_franja_blanda": soft_out_min,
     }
-    return score, sacrificios, summary_text, metrics
+    return score, sacrificios, summary_text, metrics, action_suggestions
 
 
 class HiGHSScheduleSolver:
@@ -460,6 +580,11 @@ class HiGHSScheduleSolver:
                 seen_subj.add(code)
 
         by_id_all = {g.grupo_id: g for g in candidate_groups}
+        subject_names = {
+            g.asignatura_codigo.upper(): g.asignatura_nombre
+            for g in candidate_groups
+            if g.asignatura_nombre
+        }
         locked_set = {int(gid) for gid in preferences.locked_group_ids}
         excluded_set = {int(gid) for gid in preferences.excluded_group_ids}
 
@@ -565,14 +690,21 @@ class HiGHSScheduleSolver:
                         no_good_sets.append([g.grupo_id for g in chosen])
                         continue
 
-                    score, sacrificios, resumen, metricas = (
-                        _evaluate_alternative_metrics_and_sacrifices(
-                            chosen,
-                            preferences,
-                            requested_subjects=requested_order,
-                            es_parcial=False,
-                        )
+                    eval_res = _evaluate_alternative_metrics_and_sacrifices(
+                        chosen,
+                        preferences,
+                        requested_subjects=requested_order,
+                        es_parcial=False,
+                        all_groups_by_id=by_id_all,
+                        subject_names=subject_names,
                     )
+                    score, sacrificios, resumen, metricas = (
+                        eval_res[0],
+                        eval_res[1],
+                        eval_res[2],
+                        eval_res[3],
+                    )
+                    action_suggestions = eval_res[4] if len(eval_res) >= 5 else []
                     alternatives.append(
                         ScheduleAlternative(
                             rank=len(alternatives) + 1,
@@ -584,6 +716,7 @@ class HiGHSScheduleSolver:
                             sacrificios=sacrificios,
                             resumen_explicable=resumen,
                             metricas=metricas,
+                            sugerencias_accion=action_suggestions,
                         )
                     )
                     no_good_sets.append([g.grupo_id for g in chosen])
@@ -605,8 +738,8 @@ class HiGHSScheduleSolver:
                     total_solve_time_ms=total_ms,
                 )
 
-        # 3. Manejo de infactibilidad (o parada sin incumbente): diagnostico + pase parcial
-        diagnostics = self._diagnose_infeasibility(
+        # 3. Manejo de infactibilidad (o parada sin incumbente): diagnostico + sugerencias + pase parcial
+        diagnostics, suggestions = self._diagnose_infeasibility(
             candidate_groups=candidate_groups,
             eligible_by_subj=eligible_by_subj,
             filter_reasons=filter_reasons,
@@ -614,6 +747,7 @@ class HiGHSScheduleSolver:
             prefs=preferences,
             locked_set=locked_set,
             locked_conflicts=locked_conflicts,
+            subject_names=subject_names,
         )
 
         # Solo disparar recuperacion parcial si es infactible (no ante error tecnico/tiempo sin incumbente)
@@ -673,14 +807,21 @@ class HiGHSScheduleSolver:
 
                     placed_codes = {g.asignatura_codigo.upper() for g in p_chosen}
                     missing = [s for s in requested_order if s not in placed_codes]
-                    score, sacrificios, resumen, metricas = (
-                        _evaluate_alternative_metrics_and_sacrifices(
-                            p_chosen,
-                            preferences,
-                            requested_subjects=requested_order,
-                            es_parcial=True,
-                        )
+                    eval_p_res = _evaluate_alternative_metrics_and_sacrifices(
+                        p_chosen,
+                        preferences,
+                        requested_subjects=requested_order,
+                        es_parcial=True,
+                        all_groups_by_id=by_id_all,
+                        subject_names=subject_names,
                     )
+                    score, sacrificios, resumen, metricas = (
+                        eval_p_res[0],
+                        eval_p_res[1],
+                        eval_p_res[2],
+                        eval_p_res[3],
+                    )
+                    action_suggestions = eval_p_res[4] if len(eval_p_res) >= 5 else []
                     partial_alts.append(
                         ScheduleAlternative(
                             rank=len(partial_alts) + 1,
@@ -692,6 +833,7 @@ class HiGHSScheduleSolver:
                             sacrificios=sacrificios,
                             resumen_explicable=f"[PARCIAL {len(p_chosen)}/{len(requested_order)}] {resumen}",
                             metricas=metricas,
+                            sugerencias_accion=action_suggestions,
                         )
                     )
                     partial_no_goods.append([g.grupo_id for g in p_chosen])
@@ -708,6 +850,7 @@ class HiGHSScheduleSolver:
                     outcome=cancel_outcome,
                     alternativas=[],
                     diagnostico_conflictos=diagnostics,
+                    sugerencias_correccion=suggestions,
                     total_solve_time_ms=total_ms,
                 )
 
@@ -734,6 +877,7 @@ class HiGHSScheduleSolver:
                 outcome=final_outcome,
                 alternativas=partial_alts,
                 diagnostico_conflictos=diagnostics,
+                sugerencias_correccion=suggestions,
                 total_solve_time_ms=total_ms,
             )
 
@@ -752,6 +896,7 @@ class HiGHSScheduleSolver:
             outcome=fallback_outcome,
             alternativas=[],
             diagnostico_conflictos=diagnostics,
+            sugerencias_correccion=suggestions,
             total_solve_time_ms=total_ms,
         )
 
@@ -1028,7 +1173,8 @@ class HiGHSScheduleSolver:
         if partial_mode and u_vars:
             obj_terms.append(10000.0 * sum(u_vars.values()))
 
-        # Preferencias de docente y rango horario blando por grupo
+        # Preferencias de grupo especifico (Nivel 1: +300), docente (Nivel 2: +120/+50) y rango horario blando
+        preferred_group_set = {int(gid) for gid in prefs.preferred_group_ids}
         prefs_by_subj: dict[str, list[TeacherPreference]] = defaultdict(list)
         for tp in prefs.docentes_preferidos:
             if tp.nivel != TeacherPreferenceLevel.INDIFERENTE:
@@ -1036,6 +1182,8 @@ class HiGHSScheduleSolver:
 
         for gid, g in group_by_id.items():
             coeff = 0.0
+            if gid in preferred_group_set:
+                coeff += 300.0
             subj_tp = prefs_by_subj.get(g.asignatura_codigo.upper(), [])
             if subj_tp:
                 if any(
@@ -1143,52 +1291,221 @@ class HiGHSScheduleSolver:
         prefs: SchedulePreferences,
         locked_set: set[int],
         locked_conflicts: Sequence[Any],
-    ) -> list[str]:
+        subject_names: dict[str, str] | None = None,
+    ) -> tuple[list[str], list[InfeasibilitySuggestion]]:
         diagnostics: list[str] = []
+        suggestions: list[InfeasibilitySuggestion] = []
+        seen_action_keys: set[tuple[str, str]] = set()
+        name_map: dict[str, str] = dict(subject_names or {})
+        for g in candidate_groups:
+            if g.asignatura_nombre:
+                name_map.setdefault(g.asignatura_codigo.upper(), g.asignatura_nombre)
+
+        by_subj_active: dict[str, list[CandidateGroup]] = defaultdict(list)
+        for g in candidate_groups:
+            if g.activo_en_ultima_oferta and (g.sesiones or g.es_override_manual):
+                by_subj_active[g.asignatura_codigo.upper()].append(g)
+
+        teacher_pref_subjects = {
+            tp.asignatura_codigo.strip().upper()
+            for tp in prefs.docentes_preferidos
+            if tp.nivel != TeacherPreferenceLevel.INDIFERENTE
+        }
+
+        def _add_suggestion(sugg: InfeasibilitySuggestion) -> None:
+            key = (sugg.codigo_accion, str(sorted(sugg.parametros.items())))
+            if key not in seen_action_keys:
+                seen_action_keys.add(key)
+                suggestions.append(sugg)
+
+        def _blocking_windows_for_subject(subj_code: str) -> list[ForbiddenTimeWindow]:
+            hits: list[ForbiddenTimeWindow] = []
+            for win in prefs.forbidden_windows:
+                for g in by_subj_active.get(subj_code, []):
+                    if any(
+                        session_hard_time_violations(s, forbidden_windows=[win])
+                        for s in g.sesiones
+                    ):
+                        if win not in hits:
+                            hits.append(win)
+                        break
+            return hits
+
+        def _window_label(win: ForbiddenTimeWindow) -> str:
+            day_lbl = (
+                "Todos los días"
+                if win.dia_semana is None
+                else DAY_NAMES_ES.get(win.dia_semana, f"Día {win.dia_semana}")
+            )
+            return (
+                f"{day_lbl} {format_minutes_hhmm(win.hora_inicio_min)}–"
+                f"{format_minutes_hhmm(win.hora_fin_min)}"
+            )
 
         # 1. Conflictos directos entre grupos ya fijados (Plan B)
+        by_id = {g.grupo_id: g for g in candidate_groups}
         for lc in locked_conflicts:
-            diagnostics.append(f"Conflicto entre grupos fijados: {lc.mensaje}")
+            msg = f"Conflicto entre grupos fijados: {lc.mensaje}"
+            name_a = name_map.get(lc.asignatura_a.upper(), "")
+            if name_a and name_a not in msg:
+                msg = msg.replace(lc.asignatura_a, f"{name_a} ({lc.asignatura_a})", 1)
+            if lc.asignatura_b:
+                name_b = name_map.get(lc.asignatura_b.upper(), "")
+                if name_b and name_b not in msg:
+                    msg = msg.replace(lc.asignatura_b, f"{name_b} ({lc.asignatura_b})", 1)
+            diagnostics.append(msg)
+            for gid in sorted(locked_set):
+                lg = by_id.get(gid)
+                if lg is not None and lg.asignatura_codigo.upper() in {
+                    lc.asignatura_a.upper(),
+                    (lc.asignatura_b or "").upper(),
+                }:
+                    lg_lbl = _subject_label(lg.asignatura_codigo, name_map)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="DOWNGRADE_LOCKED_TO_PREFERRED",
+                            mensaje_problema=msg,
+                            sugerencia_texto=(
+                                f"Cambiar {lg_lbl} G{lg.codigo_canonico} de Fijado a Priorizado"
+                            ),
+                            parametros={
+                                "grupo_id": lg.grupo_id,
+                                "asignatura_codigo": lg.asignatura_codigo.upper(),
+                            },
+                        )
+                    )
 
         # 2. Asignaturas que quedaron sin ningun grupo elegible tras filtros duros
         for subj in requested_subjects:
             if not eligible_by_subj.get(subj):
+                s_lbl = _subject_label(subj, name_map)
                 rs = filter_reasons.get(subj, [])
                 if not rs:
-                    diagnostics.append(f"{subj} no tiene grupos activos ofertados en este periodo.")
+                    diagnostics.append(f"{s_lbl} no tiene grupos activos ofertados en este periodo.")
                 elif all(r == "DIA_EXCLUIDO" for r in rs):
                     excl_names = ", ".join(DAY_NAMES_ES.get(d, str(d)) for d in prefs.excluded_days)
-                    diagnostics.append(
-                        f"{subj} solo tiene oferta en días que marcaste como excluidos ({excl_names})."
-                    )
+                    msg = f"{s_lbl} solo tiene oferta en días que marcaste como excluidos ({excl_names})."
+                    diagnostics.append(msg)
+                    if 6 in prefs.excluded_days:
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="ALLOW_SATURDAYS",
+                                mensaje_problema=msg,
+                                sugerencia_texto="Permitir sábados y reintentar",
+                                parametros={},
+                            )
+                        )
                 elif "FRANJA_PROHIBIDA" in rs:
-                    diagnostics.append(
-                        f"Todos los grupos elegibles de {subj} tocan una franja horaria prohibida."
-                    )
+                    msg = f"Todos los grupos elegibles de {s_lbl} tocan una franja horaria prohibida."
+                    diagnostics.append(msg)
+                    for win in _blocking_windows_for_subject(subj):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="REMOVE_FORBIDDEN_WINDOW",
+                                mensaje_problema=msg,
+                                sugerencia_texto=f"Quitar bloqueo {_window_label(win)} y reintentar",
+                                parametros={
+                                    "dia_semana": 0 if win.dia_semana is None else win.dia_semana,
+                                    "hora_inicio_min": win.hora_inicio_min,
+                                    "hora_fin_min": win.hora_fin_min,
+                                },
+                            )
+                        )
                 elif "RANGO_DURO" in rs:
-                    diagnostics.append(
-                        f"Todos los grupos elegibles de {subj} quedan fuera de tu rango horario obligatorio."
+                    msg = f"Todos los grupos elegibles de {s_lbl} quedan fuera de tu rango horario obligatorio."
+                    diagnostics.append(msg)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="RELAX_HARD_RANGE",
+                            mensaje_problema=msg,
+                            sugerencia_texto="Desactivar límites horarios obligatorios y reintentar",
+                            parametros={},
+                        )
                     )
                 elif all("sin cupo" in r for r in rs):
-                    diagnostics.append(f"Todos los grupos de {subj} fueron marcados sin cupo / descartados.")
+                    msg = f"Todos los grupos de {s_lbl} fueron marcados sin cupo / descartados."
+                    diagnostics.append(msg)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="CLEAR_EXCLUDED_GROUPS",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Restaurar grupos descartados de {s_lbl} y reintentar",
+                            parametros={"asignatura_codigo": subj},
+                        )
+                    )
                 elif all(r == "DISCIPLINA_NO_SELECCIONADA" for r in rs):
                     chosen_d = prefs.selected_disciplines.get(subj, [])
-                    diagnostics.append(
-                        f"Ningún grupo elegible de {subj} corresponde a la(s) disciplina(s) elegida(s): {', '.join(chosen_d)}."
+                    msg = (
+                        f"Ningún grupo elegible de {s_lbl} corresponde a la(s) disciplina(s) "
+                        f"elegida(s): {', '.join(chosen_d)}."
+                    )
+                    diagnostics.append(msg)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="RELAX_DISCIPLINE_FILTER",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Ampliar disciplinas de {s_lbl} y reintentar",
+                            parametros={"asignatura_codigo": subj},
+                        )
                     )
                 elif all(r == "DOCENTE_NO_SELECCIONADO" for r in rs):
-                    diagnostics.append(
-                        f"Ningún grupo elegible de {subj} corresponde al docente seleccionado."
+                    msg = f"Ningún grupo elegible de {s_lbl} corresponde al docente seleccionado."
+                    diagnostics.append(msg)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="RELAX_TEACHER_FILTER",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Pasar docente de {s_lbl} a Indiferente y reintentar",
+                            parametros={"asignatura_codigo": subj},
+                        )
                     )
                 elif all("REGIONAL" in r or "ADMINISTRATIVO" in r for r in rs):
-                    diagnostics.append(
-                        f"{subj} solo tiene grupos REGIONAL/ADMINISTRATIVO (excluidos por defecto)."
-                    )
+                    msg = f"{s_lbl} solo tiene grupos REGIONAL/ADMINISTRATIVO (excluidos por defecto)."
+                    diagnostics.append(msg)
+                    if any("REGIONAL" in r for r in rs) and prefs.exclude_regional:
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="INCLUDE_REGIONAL",
+                                mensaje_problema=msg,
+                                sugerencia_texto="Incluir grupos de sede regional y reintentar",
+                                parametros={},
+                            )
+                        )
+                    if any("ADMINISTRATIVO" in r for r in rs) and prefs.exclude_admin:
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="INCLUDE_ADMIN",
+                                mensaje_problema=msg,
+                                sugerencia_texto="Incluir grupos administrativos y reintentar",
+                                parametros={},
+                            )
+                        )
                 else:
                     top_reasons = sorted(set(rs))[:3]
-                    diagnostics.append(
-                        f"{subj} quedó sin grupos elegibles tras filtros duros ({', '.join(top_reasons)})."
-                    )
+                    msg = f"{s_lbl} quedó sin grupos elegibles tras filtros duros ({', '.join(top_reasons)})."
+                    diagnostics.append(msg)
+                    if subj in teacher_pref_subjects:
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="RELAX_TEACHER_FILTER",
+                                mensaje_problema=msg,
+                                sugerencia_texto=f"Pasar docente de {s_lbl} a Indiferente y reintentar",
+                                parametros={"asignatura_codigo": subj},
+                            )
+                        )
+                    for win in _blocking_windows_for_subject(subj):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="REMOVE_FORBIDDEN_WINDOW",
+                                mensaje_problema=msg,
+                                sugerencia_texto=f"Quitar bloqueo {_window_label(win)} y reintentar",
+                                parametros={
+                                    "dia_semana": 0 if win.dia_semana is None else win.dia_semana,
+                                    "hora_inicio_min": win.hora_inicio_min,
+                                    "hora_fin_min": win.hora_fin_min,
+                                },
+                            )
+                        )
 
         # 3. Pares de asignaturas mutuamente excluyentes (todos sus grupos se cruzan entre si)
         non_empty = [s for s in requested_subjects if eligible_by_subj.get(s)]
@@ -1215,16 +1532,108 @@ class HiGHSScheduleSolver:
                     if not all_clash:
                         break
                 if all_clash:
-                    diagnostics.append(
-                        f"{sa} y {sb} se cruzan (o incumplen el margen entre sedes) en todos sus grupos elegibles."
+                    sa_lbl = _subject_label(sa, name_map)
+                    sb_lbl = _subject_label(sb, name_map)
+                    msg = (
+                        f"{sa_lbl} y {sb_lbl} se cruzan (o incumplen el margen entre sedes) "
+                        f"en todos sus grupos elegibles."
                     )
+                    diagnostics.append(msg)
+                    # Analisis "what-if" ligero para sugerir el filtro exacto que desbloquea el cruce
+                    raw_a = by_subj_active.get(sa, [])
+                    raw_b = by_subj_active.get(sb, [])
+                    if sa in teacher_pref_subjects and any(
+                        groups_conflict(
+                            ga,
+                            gb,
+                            min_gap_min=prefs.min_gap_between_classes_minutes,
+                            campus_buffer_min=prefs.campus_transition_buffer_minutes,
+                        )
+                        is None
+                        for ga in raw_a
+                        for gb in gb_list
+                    ):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="RELAX_TEACHER_FILTER",
+                                mensaje_problema=msg,
+                                sugerencia_texto=f"Liberar docente de {sa_lbl} y reintentar",
+                                parametros={"asignatura_codigo": sa},
+                            )
+                        )
+                    if sb in teacher_pref_subjects and any(
+                        groups_conflict(
+                            ga,
+                            gb,
+                            min_gap_min=prefs.min_gap_between_classes_minutes,
+                            campus_buffer_min=prefs.campus_transition_buffer_minutes,
+                        )
+                        is None
+                        for ga in ga_list
+                        for gb in raw_b
+                    ):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="RELAX_TEACHER_FILTER",
+                                mensaje_problema=msg,
+                                sugerencia_texto=f"Liberar docente de {sb_lbl} y reintentar",
+                                parametros={"asignatura_codigo": sb},
+                            )
+                        )
+                    if prefs.campus_transition_buffer_minutes > 0 and any(
+                        groups_conflict(
+                            ga,
+                            gb,
+                            min_gap_min=prefs.min_gap_between_classes_minutes,
+                            campus_buffer_min=0,
+                        )
+                        is None
+                        for ga in ga_list
+                        for gb in gb_list
+                    ):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="REDUCE_CAMPUS_BUFFER",
+                                mensaje_problema=msg,
+                                sugerencia_texto="Reducir margen entre sedes a 0 min y reintentar",
+                                parametros={"minutes": 0},
+                            )
+                        )
+                    for target_s in (sa, sb):
+                        for win in _blocking_windows_for_subject(target_s):
+                            _add_suggestion(
+                                InfeasibilitySuggestion(
+                                    codigo_accion="REMOVE_FORBIDDEN_WINDOW",
+                                    mensaje_problema=msg,
+                                    sugerencia_texto=(
+                                        f"Quitar bloqueo {_window_label(win)} para liberar grupos "
+                                        f"de {_subject_label(target_s, name_map)}"
+                                    ),
+                                    parametros={
+                                        "dia_semana": 0 if win.dia_semana is None else win.dia_semana,
+                                        "hora_inicio_min": win.hora_inicio_min,
+                                        "hora_fin_min": win.hora_fin_min,
+                                    },
+                                )
+                            )
+                    if 6 in prefs.excluded_days and any(
+                        any(s.dia_semana == 6 for s in g.sesiones) for g in [*raw_a, *raw_b]
+                    ):
+                        _add_suggestion(
+                            InfeasibilitySuggestion(
+                                codigo_accion="ALLOW_SATURDAYS",
+                                mensaje_problema=msg,
+                                sugerencia_texto="Permitir sábados para abrir más grupos y reintentar",
+                                parametros={},
+                            )
+                        )
 
-        # 4. Bloqueo causado por un grupo fijado (Plan B adaptativo)
-        by_id = {g.grupo_id: g for g in candidate_groups}
+        # 4. Bloqueo causado por un grupo fijado (Plan B adaptativo o fijado en paso 2)
         for locked_gid in locked_set:
             lg = by_id.get(locked_gid)
             if lg is None:
                 continue
+            lg_lbl = _subject_label(lg.asignatura_codigo, name_map)
             for subj in non_empty:
                 if subj == lg.asignatura_codigo.upper():
                     continue
@@ -1239,23 +1648,87 @@ class HiGHSScheduleSolver:
                     is not None
                     for g in glist
                 ):
-                    diagnostics.append(
-                        f"El grupo fijado {lg.asignatura_codigo} ({lg.codigo_canonico}) se cruza "
-                        f"con todos los grupos disponibles de {subj}."
+                    s_lbl = _subject_label(subj, name_map)
+                    msg = (
+                        f"El grupo fijado {lg_lbl} (G{lg.codigo_canonico}) se cruza "
+                        f"con todos los grupos disponibles de {s_lbl}."
+                    )
+                    diagnostics.append(msg)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="DOWNGRADE_LOCKED_TO_PREFERRED",
+                            mensaje_problema=msg,
+                            sugerencia_texto=(
+                                f"Cambiar {lg_lbl} G{lg.codigo_canonico} de Fijado a Priorizado"
+                            ),
+                            parametros={
+                                "grupo_id": lg.grupo_id,
+                                "asignatura_codigo": lg.asignatura_codigo.upper(),
+                            },
+                        )
+                    )
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="UNLOCK_GROUP",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Liberar grupo fijado {lg_lbl} G{lg.codigo_canonico}",
+                            parametros={"grupo_id": lg.grupo_id},
+                        )
                     )
 
         if not diagnostics:
             if prefs.upc09_exclusive_day and any(
                 s in UPC_EXCLUSIVE_CODES for s in requested_subjects
             ):
-                diagnostics.append(
-                    "No fue posible reservar un día exclusivo para Actividad Cultural (UPC09) completamente separado "
-                    "del resto de asignaturas bajo las restricciones actuales. Revisa las opciones parciales "
-                    "o cambia la disciplina/horario."
+                msg = (
+                    "No fue posible reservar un día exclusivo para Actividad Cultural (UPC09) "
+                    "completamente separado del resto de asignaturas bajo las restricciones actuales."
+                )
+                diagnostics.append(msg)
+                _add_suggestion(
+                    InfeasibilitySuggestion(
+                        codigo_accion="DISABLE_UPC09_EXCLUSIVE_DAY",
+                        mensaje_problema=msg,
+                        sugerencia_texto="Desactivar día exclusivo para Actividad Cultural (UPC09) y reintentar",
+                        parametros={},
+                    )
                 )
             else:
-                diagnostics.append(
+                msg = (
                     "Combinación global infactible: existen ciclos de cruces entre 3 o más asignaturas "
-                    "bajo las restricciones actuales. Revisa las alternativas parciales o relaja alguna restricción."
+                    "bajo las restricciones actuales."
                 )
-        return diagnostics
+                diagnostics.append(msg)
+                if 6 in prefs.excluded_days:
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="ALLOW_SATURDAYS",
+                            mensaje_problema=msg,
+                            sugerencia_texto="Permitir sábados y reintentar",
+                            parametros={},
+                        )
+                    )
+                for win in prefs.forbidden_windows[:2]:
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="REMOVE_FORBIDDEN_WINDOW",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Quitar bloqueo {_window_label(win)} y reintentar",
+                            parametros={
+                                "dia_semana": 0 if win.dia_semana is None else win.dia_semana,
+                                "hora_inicio_min": win.hora_inicio_min,
+                                "hora_fin_min": win.hora_fin_min,
+                            },
+                        )
+                    )
+                for subj in sorted(teacher_pref_subjects)[:2]:
+                    s_lbl = _subject_label(subj, name_map)
+                    _add_suggestion(
+                        InfeasibilitySuggestion(
+                            codigo_accion="RELAX_TEACHER_FILTER",
+                            mensaje_problema=msg,
+                            sugerencia_texto=f"Liberar docente de {s_lbl} y reintentar",
+                            parametros={"asignatura_codigo": subj},
+                        )
+                    )
+        return diagnostics, suggestions

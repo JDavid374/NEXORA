@@ -295,22 +295,22 @@ class ReportLabExporter:
         st_title = ParagraphStyle(
             "NexoraCellTitle",
             fontName=self._font_display,
-            fontSize=8.0,
-            leading=9.6,
+            fontSize=7.7,
+            leading=9.1,
             textColor=colors.HexColor(title_hex),
         )
         st_time = ParagraphStyle(
             "NexoraCellTime",
             fontName=self._font_mono_bold,
-            fontSize=7.4,
-            leading=9.0,
+            fontSize=7.1,
+            leading=8.5,
             textColor=_TEXT_PRIMARY,
         )
         st_meta = ParagraphStyle(
             "NexoraCellMeta",
             fontName=self._font_body,
-            fontSize=6.8,
-            leading=8.4,
+            fontSize=6.6,
+            leading=7.9,
             textColor=_TEXT_SECONDARY,
         )
 
@@ -343,8 +343,8 @@ class ReportLabExporter:
                     ("BACKGROUND", (0, 0), (0, 0), colors.HexColor(accent_hex)),
                     ("BACKGROUND", (1, 0), (1, 0), colors.HexColor(bg_hex)),
                     ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor(accent_hex)),
-                    ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
                     ("LEFTPADDING", (0, 0), (0, 0), 0),
                     ("RIGHTPADDING", (0, 0), (0, 0), 0),
                     ("LEFTPADDING", (1, 0), (1, 0), 5),
@@ -491,61 +491,154 @@ class ReportLabExporter:
         day_col_w = (usable_w - time_col_w) / max(1, len(active_days))
         col_widths = [time_col_w] + [day_col_w] * len(active_days)
 
-        # Ubicar sesiones en cada celda (slot_idx, day) donde el rango solapa el bloque de 2h
-        cell_sessions: dict[tuple[int, int], list[tuple[CandidateSession, CandidateGroup]]] = defaultdict(list)
-        for s, g in all_sessions:
-            for slot_idx, (slot_start, slot_end) in enumerate(time_slots):
-                if s.hora_inicio_min < slot_end and slot_start < s.hora_fin_min:
-                    cell_sessions[(slot_idx, s.dia_semana)].append((s, g))
+        # Construir sub-filas de 1 hora para soportar clases desfasadas (ej. 07:00-09:00)
+        # cruzando limpiamente la mitad de dos bloques de 2 horas sin duplicar tarjetas.
+        grid_start_min = time_slots[0][0]
+        grid_end_min = time_slots[-1][1]
+        sub_slots: list[tuple[int, int]] = []
+        cur_m = grid_start_min
+        while cur_m < grid_end_min:
+            sub_slots.append((cur_m, min(cur_m + 60, grid_end_min)))
+            cur_m += 60
+        num_sub = len(sub_slots)
 
         header_row: list[Any] = [Paragraph("HORA", st_th)] + [
             Paragraph(DAY_NAMES_ES.get(d, f"Día {d}").upper(), st_th) for d in active_days
         ]
         matrix_rows: list[list[Any]] = [header_row]
+        for _ in range(num_sub):
+            matrix_rows.append([""] * (1 + len(active_days)))
 
-        for slot_idx, (slot_start, slot_end) in enumerate(time_slots):
+        table_style_cmds: list[Any] = [
+            ("BACKGROUND", (0, 0), (-1, 0), _NAVY),
+            ("BACKGROUND", (0, 1), (0, -1), _CLOUD_WHITE),
+            ("LINEBEFORE", (0, 0), (-1, -1), 0.6, _BORDER),
+            ("LINEAFTER", (0, 0), (-1, -1), 0.6, _BORDER),
+            ("BOX", (0, 0), (-1, -1), 1.0, _NAVY),
+            ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+            ("VALIGN", (0, 1), (0, -1), "MIDDLE"),
+            ("VALIGN", (1, 1), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, 0), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+            ("TOPPADDING", (0, 1), (-1, -1), 2.5),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 2.5),
+            ("LEFTPADDING", (1, 1), (-1, -1), 3),
+            ("RIGHTPADDING", (1, 1), (-1, -1), 3),
+        ]
+
+        # Columna HORA: agrupar cada par de sub-filas (2h) con SPAN y linea divisoria de bloque
+        for slot_start, slot_end in time_slots:
+            r0 = max(0, (slot_start - grid_start_min) // 60)
+            r1 = min(num_sub - 1, max(r0, ((slot_end - grid_start_min + 59) // 60) - 1))
             slot_label = f"{format_minutes_hhmm(slot_start)}<br/>{format_minutes_hhmm(slot_end)}"
-            row: list[Any] = [Paragraph(slot_label, st_hour)]
-            for day in active_days:
-                entries = sorted(
-                    cell_sessions.get((slot_idx, day), []),
-                    key=lambda item: (item[0].hora_inicio_min, item[1].asignatura_codigo),
-                )
-                if not entries:
-                    row.append("")
-                else:
-                    flowables: list[Any] = []
-                    for idx_e, (ses, grp) in enumerate(entries):
-                        ov = version.overrides.get(grp.grupo_id)
-                        pal = subject_palette[grp.asignatura_codigo.upper()]
-                        flowables.append(
-                            self._build_session_cell_card(ses, grp, ov, pal, day_col_w)
-                        )
-                        if idx_e < len(entries) - 1:
-                            flowables.append(Spacer(1, 3))
-                    row.append(flowables)
-            matrix_rows.append(row)
+            matrix_rows[1 + r0][0] = Paragraph(slot_label, st_hour)
+            if r1 > r0:
+                table_style_cmds.append(("SPAN", (0, 1 + r0), (0, 1 + r1)))
+            table_style_cmds.append(("LINEBELOW", (0, 1 + r1), (-1, 1 + r1), 0.6, _BORDER))
 
-        matrix_table = Table(matrix_rows, colWidths=col_widths, repeatRows=1)
-        matrix_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), _NAVY),
-                    ("BACKGROUND", (0, 1), (0, -1), _CLOUD_WHITE),
-                    ("GRID", (0, 0), (-1, -1), 0.6, _BORDER),
-                    ("BOX", (0, 0), (-1, -1), 1.0, _NAVY),
-                    ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
-                    ("VALIGN", (0, 1), (0, -1), "MIDDLE"),
-                    ("VALIGN", (1, 1), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, 0), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-                    ("TOPPADDING", (0, 1), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
-                    ("LEFTPADDING", (1, 1), (-1, -1), 3),
-                    ("RIGHTPADDING", (1, 1), (-1, -1), 3),
-                ]
+        # Ubicar cada sesion UNA sola vez abarcando exactamente sus sub-filas de 1h
+        sessions_by_day: dict[int, list[tuple[CandidateSession, CandidateGroup]]] = defaultdict(list)
+        for s, g in all_sessions:
+            sessions_by_day[s.dia_semana].append((s, g))
+
+        for day_idx, day in enumerate(active_days):
+            col_i = 1 + day_idx
+            day_entries = sorted(
+                sessions_by_day.get(day, []),
+                key=lambda item: (item[0].hora_inicio_min, item[0].hora_fin_min, item[1].asignatura_codigo),
             )
-        )
+            # Agrupar en clusters conectados solo si dos sesiones comparten alguna sub-fila (conflicto manual)
+            clusters: list[tuple[int, int, list[tuple[CandidateSession, CandidateGroup]]]] = []
+            for ses, grp in day_entries:
+                r0 = max(0, (ses.hora_inicio_min - grid_start_min) // 60)
+                r1 = min(
+                    num_sub - 1,
+                    max(r0, ((ses.hora_fin_min - grid_start_min + 59) // 60) - 1),
+                )
+                if clusters and r0 <= clusters[-1][1]:
+                    prev_r0, prev_r1, prev_list = clusters[-1]
+                    prev_list.append((ses, grp))
+                    clusters[-1] = (prev_r0, max(prev_r1, r1), prev_list)
+                else:
+                    clusters.append((r0, r1, [(ses, grp)]))
+
+            for r0, r1, entries in clusters:
+                flowables: list[Any] = []
+                for idx_e, (ses, grp) in enumerate(entries):
+                    ov = version.overrides.get(grp.grupo_id)
+                    pal = subject_palette[grp.asignatura_codigo.upper()]
+                    flowables.append(
+                        self._build_session_cell_card(ses, grp, ov, pal, day_col_w)
+                    )
+                    if idx_e < len(entries) - 1:
+                        flowables.append(Spacer(1, 3))
+                matrix_rows[1 + r0][col_i] = flowables
+                if r1 > r0:
+                    table_style_cmds.append(("SPAN", (col_i, 1 + r0), (col_i, 1 + r1)))
+
+        # Medir altura real de cada tarjeta/cluster para que NUNCA se superpongan ni desborden,
+        # manteniendo alturas uniformes por sub-fila de 1h cuando quepan comodamente en la pagina.
+        cell_inner_w = max(40.0, day_col_w - 6.0)
+        cell_v_pad = 6.0  # TOPPADDING (2.5) + BOTTOMPADDING (2.5) + margen de seguridad (1.0)
+        per_sub_min: list[float] = [0.0] * num_sub
+        occupied_sub: list[bool] = [False] * num_sub
+        max_uniform_sub = 24.0
+
+        for day_idx, day in enumerate(active_days):
+            col_i = 1 + day_idx
+            day_entries = sorted(
+                sessions_by_day.get(day, []),
+                key=lambda item: (item[0].hora_inicio_min, item[0].hora_fin_min, item[1].asignatura_codigo),
+            )
+            clusters_m: list[tuple[int, int]] = []
+            for ses, _grp in day_entries:
+                r0 = max(0, (ses.hora_inicio_min - grid_start_min) // 60)
+                r1 = min(
+                    num_sub - 1,
+                    max(r0, ((ses.hora_fin_min - grid_start_min + 59) // 60) - 1),
+                )
+                if clusters_m and r0 <= clusters_m[-1][1]:
+                    clusters_m[-1] = (clusters_m[-1][0], max(clusters_m[-1][1], r1))
+                else:
+                    clusters_m.append((r0, r1))
+
+            for r0, r1 in clusters_m:
+                cell_val = matrix_rows[1 + r0][col_i]
+                if not isinstance(cell_val, list):
+                    continue
+                total_h = 0.0
+                for fl in cell_val:
+                    _fw, fh = fl.wrap(cell_inner_w, 1000.0)
+                    total_h += float(fh)
+                req_total = total_h + cell_v_pad
+                span_rows = max(1, (r1 - r0) + 1)
+                per_row_need = req_total / float(span_rows)
+                if per_row_need > max_uniform_sub:
+                    max_uniform_sub = per_row_need
+                for r in range(r0, r1 + 1):
+                    occupied_sub[r] = True
+                    if per_row_need > per_sub_min[r]:
+                        per_sub_min[r] = per_row_need
+
+        usable_h = page_h - margin_top - margin_bottom - 26.0
+        if num_sub * max_uniform_sub <= usable_h:
+            row_heights: list[float | None] = [None] + [round(max_uniform_sub, 2)] * num_sub
+        else:
+            # Dar a las filas ocupadas su altura exacta medida y compactar suavemente las filas vacias
+            # para que toda la matriz quepa en una sola pagina horizontal siempre que sea posible.
+            empty_count = sum(1 for occ in occupied_sub if not occ)
+            occ_sum = sum(h for h, occ in zip(per_sub_min, occupied_sub, strict=True) if occ)
+            if empty_count > 0:
+                empty_h = max(15.0, min(26.0, (usable_h - occ_sum) / float(empty_count)))
+            else:
+                empty_h = 22.0
+            row_heights = [None] + [
+                round(h if occ else empty_h, 2)
+                for h, occ in zip(per_sub_min, occupied_sub, strict=True)
+            ]
+
+        matrix_table = Table(matrix_rows, colWidths=col_widths, rowHeights=row_heights, repeatRows=1)
+        matrix_table.setStyle(TableStyle(table_style_cmds))
 
         story: list[Any] = [matrix_table, PageBreak()]
 

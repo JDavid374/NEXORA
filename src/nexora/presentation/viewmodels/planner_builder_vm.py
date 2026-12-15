@@ -24,15 +24,20 @@ from nexora.domain.entities.schedule import (
     CandidateGroup,
     ForbiddenTimeWindow,
     GroupOverride,
+    InfeasibilitySuggestion,
     ScheduleAlternative,
     ScheduleGenerationResult,
     SchedulePreferences,
+    ScheduleSolveOutcome,
     TeacherPreference,
     format_minutes_hhmm,
 )
 from nexora.domain.enums.domain_enums import (
+    FeasibilityStatus,
+    GroupCategory,
     NotificationLevel,
     ScheduleStatus,
+    SolverTerminationStatus,
     TeacherPreferenceLevel,
 )
 from nexora.domain.rules.overlap_rules import DAY_NAMES_ES
@@ -112,6 +117,8 @@ class PlannerBuilderViewModel(BaseViewModel):
         # Lista ordenada de docentes seleccionados por asignatura: [{id, nombre, nivel}]
         # Permite 1 preferido principal + 0..N docentes alternativos (HALLAZGO-05).
         self._teacher_prefs: dict[str, list[dict[str, str]]] = {}
+        # Grupo preferido (prioridad blanda Nivel 1) por asignatura (Caso 4)
+        self._preferred_group_by_subject: dict[str, int] = {}
 
         # Preferencias y restricciones inicializadas desde nexora_config.json
         self._soft_start_hour: int = _parse_hhmm_to_hour(config.planner.preferred_start, 6)
@@ -164,6 +171,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._active_period_id = -1
             self._active_period_code = ""
             self._selected_subjects = []
+            self._preferred_group_by_subject = {}
             self._locked_group_ids = []
             self._excluded_group_ids = []
             self._last_result = None
@@ -305,6 +313,64 @@ class PlannerBuilderViewModel(BaseViewModel):
             )
         return grouped
 
+    @staticmethod
+    def _primary_teacher_for_group(g: CandidateGroup) -> tuple[str, str] | None:
+        for s in g.sesiones:
+            for did, dname in zip(s.docente_ids_oficiales, s.docentes_oficiales, strict=False):
+                if did.strip():
+                    return did.strip(), dname.strip() or did.strip()
+        if g.docente_inferido_id:
+            return (
+                g.docente_inferido_id.strip(),
+                (g.docente_inferido_nombre or g.docente_inferido_id).strip(),
+            )
+        return None
+
+    def _groups_for_subject_filtered(self, code: str) -> list[dict[str, Any]]:
+        has_discs = bool(self._disciplines_by_subject.get(code))
+        chosen_discs = self._selected_disciplines.get(code, [])
+        if has_discs and not chosen_discs:
+            return []
+        pref_gid = self._preferred_group_by_subject.get(code, -1)
+        out: list[dict[str, Any]] = []
+        for g in sorted(
+            self._groups_by_subject.get(code, []), key=lambda item: item.codigo_canonico
+        ):
+            if not g.activo_en_ultima_oferta:
+                continue
+            if has_discs and not group_matches_selected_disciplines(g, chosen_discs):
+                continue
+            is_selected = g.grupo_id == pref_gid or g.grupo_id in self._locked_group_ids
+            if not is_selected:
+                if self._exclude_regional and g.categoria_grupo == GroupCategory.REGIONAL:
+                    continue
+                if self._exclude_admin and g.categoria_grupo == GroupCategory.ADMINISTRATIVO:
+                    continue
+            t_info = self._primary_teacher_for_group(g)
+            ses_short = " · ".join(
+                f"{_DAY_SHORT.get(s.dia_semana, str(s.dia_semana))} "
+                f"{format_minutes_hhmm(s.hora_inicio_min)}–{format_minutes_hhmm(s.hora_fin_min)}"
+                for s in g.sesiones
+            )
+            mode = (
+                "fijado"
+                if g.grupo_id in self._locked_group_ids
+                else ("preferido" if g.grupo_id == pref_gid else "ninguno")
+            )
+            out.append(
+                {
+                    "grupo_id": g.grupo_id,
+                    "codigo_canonico": g.codigo_canonico,
+                    "docente_id": t_info[0] if t_info else "",
+                    "docente_nombre": t_info[1] if t_info else "Sin docente",
+                    "sesiones_corto": ses_short or "Sin horario fijo",
+                    "mode": mode,
+                    "is_preferred": mode == "preferido",
+                    "is_locked": mode == "fijado",
+                }
+            )
+        return out
+
     @Property(list, notify=catalogChanged)
     def selectedSubjectCards(self) -> list[dict[str, Any]]:
         by_code = {str(s["codigo"]): s for s in self._subject_catalog}
@@ -331,6 +397,17 @@ class PlannerBuilderViewModel(BaseViewModel):
             ]
             has_discs = len(discs_ui) > 0
             filtered_teachers = self._teachers_for_subject_filtered(code)
+            filtered_groups = self._groups_for_subject_filtered(code)
+            pref_gid = self._preferred_group_by_subject.get(code, -1)
+            locked_gid = next(
+                (int(g["grupo_id"]) for g in filtered_groups if g["is_locked"]),
+                -1,
+            )
+            selected_gid = locked_gid if locked_gid > 0 else pref_gid
+            selected_g_code = next(
+                (str(g["codigo_canonico"]) for g in filtered_groups if int(g["grupo_id"]) == selected_gid),
+                "",
+            )
             out.append(
                 {
                     "codigo": code,
@@ -346,6 +423,14 @@ class PlannerBuilderViewModel(BaseViewModel):
                     "disciplines": discs_ui,
                     "has_disciplines": has_discs,
                     "needs_discipline_selection": has_discs and len(chosen_discs) == 0,
+                    "groups": filtered_groups,
+                    "selected_group_id": selected_gid,
+                    "selected_group_code": selected_g_code,
+                    "selected_group_mode": (
+                        "fijado"
+                        if locked_gid > 0
+                        else ("preferido" if pref_gid > 0 else "ninguno")
+                    ),
                 }
             )
         return out
@@ -511,6 +596,35 @@ class PlannerBuilderViewModel(BaseViewModel):
     def diagnostics(self) -> list[str]:
         return list(self._last_result.diagnostico_conflictos) if self._last_result else []
 
+    @Property(list, notify=resultsChanged)
+    def diagnosticActions(self) -> list[dict[str, Any]]:
+        if not self._last_result or not self._last_result.sugerencias_correccion:
+            return []
+        return [
+            {
+                "index": idx,
+                "codigo_accion": s.codigo_accion,
+                "mensaje_problema": s.mensaje_problema,
+                "sugerencia_texto": s.sugerencia_texto,
+            }
+            for idx, s in enumerate(self._last_result.sugerencias_correccion)
+        ]
+
+    @Property(list, notify=resultsChanged)
+    def selectedAlternativeActions(self) -> list[dict[str, Any]]:
+        alt = self._current_alternative()
+        if alt is None or not alt.sugerencias_accion:
+            return []
+        return [
+            {
+                "index": idx,
+                "codigo_accion": s.codigo_accion,
+                "mensaje_problema": s.mensaje_problema,
+                "sugerencia_texto": s.sugerencia_texto,
+            }
+            for idx, s in enumerate(alt.sugerencias_accion)
+        ]
+
     @Property(int, notify=resultsChanged)
     def selectedAlternativeIndex(self) -> int:
         return self._selected_alt_index
@@ -610,17 +724,60 @@ class PlannerBuilderViewModel(BaseViewModel):
 
     @Property(dict, notify=resultsChanged)
     def selectedAlternativePreviewGrid(self) -> dict[str, Any]:
-        """Estructura de grilla semanal para previsualizar en QML la alternativa seleccionada."""
+        """Estructura de grilla semanal proporcional para previsualizar en QML la alternativa seleccionada."""
         alt = self._current_alternative()
         if alt is None:
-            return {"days": [], "slots": [], "rows": []}
+            return {
+                "days": [],
+                "slots": [],
+                "rows": [],
+                "day_columns": [],
+                "grid_start_min": 360,
+                "grid_end_min": 1080,
+                "slot_minutes": 120,
+            }
 
         all_ses = [s for g in alt.grupos for s in g.sesiones]
         days, slots = compute_dynamic_schedule_axes(all_ses)
+        grid_start_min = slots[0][0] if slots else 360
+        grid_end_min = slots[-1][1] if slots else 1080
         subject_colors = {
             code: _COLOR_HEX[idx % len(_COLOR_HEX)]
             for idx, code in enumerate(sorted({g.asignatura_codigo for g in alt.grupos}))
         }
+
+        day_columns: list[dict[str, Any]] = []
+        for d in days:
+            blocks: list[dict[str, Any]] = []
+            for g in alt.grupos:
+                for s in g.sesiones:
+                    if s.dia_semana == d:
+                        blocks.append(
+                            {
+                                "asignatura_codigo": g.asignatura_codigo,
+                                "grupo": g.codigo_canonico,
+                                "hora_inicio_min": s.hora_inicio_min,
+                                "hora_fin_min": s.hora_fin_min,
+                                "hora_exacta": (
+                                    f"{format_minutes_hhmm(s.hora_inicio_min)}–"
+                                    f"{format_minutes_hhmm(s.hora_fin_min)}"
+                                ),
+                                "ubicacion": s.ubicacion_canonica,
+                                "color": subject_colors[g.asignatura_codigo],
+                                "top_ratio": round((s.hora_inicio_min - grid_start_min) / 120.0, 4),
+                                "span_ratio": round(
+                                    max(30, s.hora_fin_min - s.hora_inicio_min) / 120.0, 4
+                                ),
+                            }
+                        )
+            blocks.sort(key=lambda b: (int(b["hora_inicio_min"]), str(b["asignatura_codigo"])))
+            day_columns.append(
+                {
+                    "day": d,
+                    "label": DAY_NAMES_ES.get(d, str(d)),
+                    "blocks": blocks,
+                }
+            )
 
         rows: list[dict[str, Any]] = []
         for slot_start, slot_end in slots:
@@ -654,6 +811,10 @@ class PlannerBuilderViewModel(BaseViewModel):
         return {
             "days": [{"day": d, "label": DAY_NAMES_ES.get(d, str(d))} for d in days],
             "rows": rows,
+            "day_columns": day_columns,
+            "grid_start_min": grid_start_min,
+            "grid_end_min": grid_end_min,
+            "slot_minutes": 120,
         }
 
     def _current_alternative(self) -> ScheduleAlternative | None:
@@ -677,11 +838,285 @@ class PlannerBuilderViewModel(BaseViewModel):
             "teacher_prefs": {
                 k: [dict(item) for item in v] for k, v in self._teacher_prefs.items()
             },
+            "preferred_group_by_subject": dict(self._preferred_group_by_subject),
             "locked_group_ids": list(self._locked_group_ids),
             "excluded_group_ids": list(self._excluded_group_ids),
             "last_result": self._last_result,
             "selected_alt_index": self._selected_alt_index,
         }
+
+    def _serialize_outcome(self, out: ScheduleSolveOutcome) -> dict[str, Any]:
+        return {
+            "termination_status": out.termination_status.value,
+            "has_incumbent_solution": out.has_incumbent_solution,
+            "feasibility_status": out.feasibility_status.value,
+            "is_proven_optimal": out.is_proven_optimal,
+            "mip_relative_gap": out.mip_relative_gap,
+            "solve_time_ms": out.solve_time_ms,
+            "ui_status_label": out.ui_status_label,
+            "ui_detail_message": out.ui_detail_message,
+        }
+
+    def _deserialize_outcome(self, raw: dict[str, Any]) -> ScheduleSolveOutcome:
+        return ScheduleSolveOutcome(
+            termination_status=SolverTerminationStatus(str(raw["termination_status"])),
+            has_incumbent_solution=bool(raw.get("has_incumbent_solution", False)),
+            feasibility_status=FeasibilityStatus(str(raw["feasibility_status"])),
+            is_proven_optimal=bool(raw.get("is_proven_optimal", False)),
+            mip_relative_gap=(
+                float(raw["mip_relative_gap"])
+                if raw.get("mip_relative_gap") is not None
+                else None
+            ),
+            solve_time_ms=float(raw.get("solve_time_ms", 0.0)),
+            ui_status_label=str(raw.get("ui_status_label", "")),
+            ui_detail_message=str(raw.get("ui_detail_message", "")),
+        )
+
+    def _serialize_suggestions(
+        self, suggs: list[InfeasibilitySuggestion]
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "codigo_accion": s.codigo_accion,
+                "mensaje_problema": s.mensaje_problema,
+                "sugerencia_texto": s.sugerencia_texto,
+                "parametros": dict(s.parametros),
+            }
+            for s in suggs
+        ]
+
+    def _deserialize_suggestions(
+        self, raw_list: Any
+    ) -> list[InfeasibilitySuggestion]:
+        if not isinstance(raw_list, list):
+            return []
+        out: list[InfeasibilitySuggestion] = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            params = item.get("parametros")
+            out.append(
+                InfeasibilitySuggestion(
+                    codigo_accion=str(item.get("codigo_accion", "")),
+                    mensaje_problema=str(item.get("mensaje_problema", "")),
+                    sugerencia_texto=str(item.get("sugerencia_texto", "")),
+                    parametros=dict(params) if isinstance(params, dict) else {},
+                )
+            )
+        return out
+
+    def _persist_generation_draft(self) -> None:
+        """Persiste en SQLite la configuracion y los resultados de generacion del periodo activo (Caso 5)."""
+        if self._active_period_id <= 0:
+            return
+        self._save_current_period_state()
+        result_payload: dict[str, Any] | None = None
+        if self._last_result is not None:
+            result_payload = {
+                "outcome": self._serialize_outcome(self._last_result.outcome),
+                "diagnostico_conflictos": list(self._last_result.diagnostico_conflictos),
+                "sugerencias_correccion": self._serialize_suggestions(
+                    self._last_result.sugerencias_correccion
+                ),
+                "total_solve_time_ms": self._last_result.total_solve_time_ms,
+                "alternativas": [
+                    {
+                        "rank": alt.rank,
+                        "group_ids": [g.grupo_id for g in alt.grupos],
+                        "outcome": self._serialize_outcome(alt.outcome),
+                        "puntaje_compatibilidad": alt.puntaje_compatibilidad,
+                        "es_parcial": alt.es_parcial,
+                        "asignaturas_no_ubicadas": list(alt.asignaturas_no_ubicadas),
+                        "sacrificios": list(alt.sacrificios),
+                        "resumen_explicable": alt.resumen_explicable,
+                        "metricas": dict(alt.metricas),
+                        "sugerencias_accion": self._serialize_suggestions(alt.sugerencias_accion),
+                    }
+                    for alt in self._last_result.alternativas
+                ],
+            }
+
+        payload: dict[str, Any] = {
+            "selected_subjects": list(self._selected_subjects),
+            "selected_disciplines": {k: list(v) for k, v in self._selected_disciplines.items()},
+            "teacher_prefs": {
+                k: [dict(item) for item in v] for k, v in self._teacher_prefs.items()
+            },
+            "preferred_group_by_subject": dict(self._preferred_group_by_subject),
+            "locked_group_ids": list(self._locked_group_ids),
+            "excluded_group_ids": list(self._excluded_group_ids),
+            "selected_alt_index": self._selected_alt_index,
+            "preferences": {
+                "soft_start_hour": self._soft_start_hour,
+                "soft_end_hour": self._soft_end_hour,
+                "hard_start_enabled": self._hard_start_enabled,
+                "hard_start_hour": self._hard_start_hour,
+                "hard_end_enabled": self._hard_end_enabled,
+                "hard_end_hour": self._hard_end_hour,
+                "forbidden_windows": [dict(w) for w in self._forbidden_windows],
+                "allow_saturdays": self._allow_saturdays,
+                "avoid_saturdays_soft": self._avoid_saturdays_soft,
+                "exclude_regional": self._exclude_regional,
+                "exclude_admin": self._exclude_admin,
+                "campus_buffer_min": self._campus_buffer_min,
+                "min_gap_min": self._min_gap_min,
+                "upc_exclusive_day": self._upc_exclusive_day,
+                "prefer_compact": self._prefer_compact,
+                "preferred_days": self._preferred_days,
+                "max_alternatives": self._max_alternatives,
+                "time_limit_seconds": self._time_limit_seconds,
+            },
+            "last_result": result_payload,
+        }
+        try:
+            with self._uow_factory() as uow:
+                uow.schedule_repo.save_generation_draft(self._active_period_id, payload)
+                uow.commit()
+        except Exception:
+            pass
+
+    def _restore_generation_draft_from_db(
+        self,
+        periodo_id: int,
+        groups: list[CandidateGroup],
+        valid_subject_codes: set[str],
+    ) -> bool:
+        """Restaura desde SQLite la ultima generacion guardada del periodo al iniciar/cambiar periodo."""
+        try:
+            with self._uow_factory() as uow:
+                raw = uow.schedule_repo.load_generation_draft(periodo_id)
+        except Exception:
+            return False
+        if not raw:
+            return False
+
+        by_gid = {g.grupo_id: g for g in groups}
+        raw_subjs = raw.get("selected_subjects")
+        if isinstance(raw_subjs, list):
+            self._selected_subjects = [
+                str(c).strip().upper()
+                for c in raw_subjs
+                if str(c).strip().upper() in valid_subject_codes
+            ]
+        raw_discs = raw.get("selected_disciplines")
+        if isinstance(raw_discs, dict):
+            self._selected_disciplines = {
+                str(k).upper(): [str(v) for v in vals]
+                for k, vals in raw_discs.items()
+                if isinstance(vals, list) and str(k).upper() in valid_subject_codes
+            }
+        raw_tprefs = raw.get("teacher_prefs")
+        if isinstance(raw_tprefs, dict):
+            self._teacher_prefs = {
+                str(k).upper(): [
+                    {
+                        "id": str(item.get("id", "")),
+                        "nombre": str(item.get("nombre", "")),
+                        "nivel": str(item.get("nivel", "preferido")),
+                    }
+                    for item in vals
+                    if isinstance(item, dict)
+                ]
+                for k, vals in raw_tprefs.items()
+                if isinstance(vals, list) and str(k).upper() in valid_subject_codes
+            }
+        raw_pgroups = raw.get("preferred_group_by_subject")
+        if isinstance(raw_pgroups, dict):
+            self._preferred_group_by_subject = {
+                str(k).upper(): int(v)
+                for k, v in raw_pgroups.items()
+                if int(v) in by_gid and str(k).upper() in valid_subject_codes
+            }
+        raw_locked = raw.get("locked_group_ids")
+        if isinstance(raw_locked, list):
+            self._locked_group_ids = [int(g) for g in raw_locked if int(g) in by_gid]
+        raw_excl = raw.get("excluded_group_ids")
+        if isinstance(raw_excl, list):
+            self._excluded_group_ids = [int(g) for g in raw_excl if int(g) in by_gid]
+
+        prefs_d = raw.get("preferences")
+        if isinstance(prefs_d, dict):
+            self._soft_start_hour = int(prefs_d.get("soft_start_hour", self._soft_start_hour))
+            self._soft_end_hour = int(prefs_d.get("soft_end_hour", self._soft_end_hour))
+            self._hard_start_enabled = bool(
+                prefs_d.get("hard_start_enabled", self._hard_start_enabled)
+            )
+            self._hard_start_hour = int(prefs_d.get("hard_start_hour", self._hard_start_hour))
+            self._hard_end_enabled = bool(prefs_d.get("hard_end_enabled", self._hard_end_enabled))
+            self._hard_end_hour = int(prefs_d.get("hard_end_hour", self._hard_end_hour))
+            raw_fw = prefs_d.get("forbidden_windows")
+            if isinstance(raw_fw, list):
+                self._forbidden_windows = [dict(w) for w in raw_fw if isinstance(w, dict)]
+            self._allow_saturdays = bool(prefs_d.get("allow_saturdays", self._allow_saturdays))
+            self._avoid_saturdays_soft = bool(
+                prefs_d.get("avoid_saturdays_soft", self._avoid_saturdays_soft)
+            )
+            self._exclude_regional = bool(prefs_d.get("exclude_regional", self._exclude_regional))
+            self._exclude_admin = bool(prefs_d.get("exclude_admin", self._exclude_admin))
+            self._campus_buffer_min = int(
+                prefs_d.get("campus_buffer_min", self._campus_buffer_min)
+            )
+            self._min_gap_min = int(prefs_d.get("min_gap_min", self._min_gap_min))
+            self._upc_exclusive_day = bool(
+                prefs_d.get("upc_exclusive_day", self._upc_exclusive_day)
+            )
+            self._prefer_compact = bool(prefs_d.get("prefer_compact", self._prefer_compact))
+            self._preferred_days = int(prefs_d.get("preferred_days", self._preferred_days))
+            self._max_alternatives = int(prefs_d.get("max_alternatives", self._max_alternatives))
+            self._time_limit_seconds = float(
+                prefs_d.get("time_limit_seconds", self._time_limit_seconds)
+            )
+
+        raw_res = raw.get("last_result")
+        self._last_result = None
+        self._selected_alt_index = 0
+        if isinstance(raw_res, dict) and isinstance(raw_res.get("outcome"), dict):
+            try:
+                alts: list[ScheduleAlternative] = []
+                for alt_d in raw_res.get("alternativas") or []:
+                    if not isinstance(alt_d, dict):
+                        continue
+                    gids = [int(gid) for gid in (alt_d.get("group_ids") or [])]
+                    if not gids or any(gid not in by_gid for gid in gids):
+                        continue
+                    alts.append(
+                        ScheduleAlternative(
+                            rank=int(alt_d.get("rank", len(alts) + 1)),
+                            grupos=[by_gid[gid] for gid in gids],
+                            outcome=self._deserialize_outcome(alt_d["outcome"]),
+                            puntaje_compatibilidad=float(alt_d.get("puntaje_compatibilidad", 0.0)),
+                            es_parcial=bool(alt_d.get("es_parcial", False)),
+                            asignaturas_no_ubicadas=[
+                                str(x) for x in (alt_d.get("asignaturas_no_ubicadas") or [])
+                            ],
+                            sacrificios=[str(x) for x in (alt_d.get("sacrificios") or [])],
+                            resumen_explicable=str(alt_d.get("resumen_explicable", "")),
+                            metricas=dict(alt_d.get("metricas") or {}),
+                            sugerencias_accion=self._deserialize_suggestions(
+                                alt_d.get("sugerencias_accion")
+                            ),
+                        )
+                    )
+                self._last_result = ScheduleGenerationResult(
+                    outcome=self._deserialize_outcome(raw_res["outcome"]),
+                    alternativas=alts,
+                    diagnostico_conflictos=[
+                        str(x) for x in (raw_res.get("diagnostico_conflictos") or [])
+                    ],
+                    sugerencias_correccion=self._deserialize_suggestions(
+                        raw_res.get("sugerencias_correccion")
+                    ),
+                    total_solve_time_ms=float(raw_res.get("total_solve_time_ms", 0.0)),
+                )
+                saved_idx = int(raw.get("selected_alt_index", 0))
+                self._selected_alt_index = (
+                    max(0, min(saved_idx, len(alts) - 1)) if alts else 0
+                )
+            except Exception:
+                self._last_result = None
+                self._selected_alt_index = 0
+        return True
 
     @Slot(int)
     def setActivePeriod(self, periodo_id: int) -> None:
@@ -697,6 +1132,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._teacher_prefs = {
                 k: [dict(item) for item in v] for k, v in saved["teacher_prefs"].items()
             }
+            self._preferred_group_by_subject = dict(saved.get("preferred_group_by_subject", {}))
             self._locked_group_ids = list(saved["locked_group_ids"])
             self._excluded_group_ids = list(saved["excluded_group_ids"])
             self._last_result = saved["last_result"]
@@ -705,6 +1141,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._selected_subjects = []
             self._selected_disciplines = {}
             self._teacher_prefs = {}
+            self._preferred_group_by_subject = {}
             self._locked_group_ids = []
             self._excluded_group_ids = []
             self._last_result = None
@@ -718,7 +1155,7 @@ class PlannerBuilderViewModel(BaseViewModel):
         """Reinicia unicamente los resultados generados actuales para empezar una nueva corrida limpia."""
         self._last_result = None
         self._selected_alt_index = 0
-        self._save_current_period_state()
+        self._persist_generation_draft()
         self.resultsChanged.emit()
 
     def _load_period_catalog(self, preferred_period_id: int) -> None:
@@ -839,7 +1276,23 @@ class PlannerBuilderViewModel(BaseViewModel):
                 for code, dmap in discs_map.items()
             }
 
-            # Depurar preferencias de docente obsoletas si una inferencia fue rechazada o cambiada
+            # Restaurar estado persistido desde SQLite la primera vez que se carga el periodo (Caso 5)
+            valid_subj_codes = {str(s["codigo"]).upper() for s in self._subject_catalog}
+            restored_from_db = False
+            if self._active_period_id not in self._period_states:
+                restored_from_db = self._restore_generation_draft_from_db(
+                    self._active_period_id,
+                    groups,
+                    valid_subj_codes,
+                )
+                self._save_current_period_state()
+
+            # Depurar preferencias de docente y grupo obsoletas si una inferencia fue rechazada o cambiada
+            valid_gids_all = {g.grupo_id for g in groups}
+            for code in list(self._preferred_group_by_subject):
+                if self._preferred_group_by_subject[code] not in valid_gids_all:
+                    self._preferred_group_by_subject.pop(code, None)
+
             for code in list(self._teacher_prefs):
                 valid_tids = {
                     str(t["identificacion"]) for t in self._teachers_by_subject.get(code, [])
@@ -855,6 +1308,10 @@ class PlannerBuilderViewModel(BaseViewModel):
                     self._teacher_prefs.pop(code, None)
 
         self.catalogChanged.emit()
+        if restored_from_db:
+            self.preferencesChanged.emit()
+            self.planBChanged.emit()
+            self.resultsChanged.emit()
 
     @Slot(str)
     def setSubjectSearch(self, text: str) -> None:
@@ -872,16 +1329,28 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._selected_subjects.remove(code)
             self._selected_disciplines.pop(code, None)
             self._teacher_prefs.pop(code, None)
+            old_gid = self._preferred_group_by_subject.pop(code, None)
+            if old_gid is not None and old_gid in self._locked_group_ids:
+                self._locked_group_ids.remove(old_gid)
+            self._locked_group_ids = [
+                gid
+                for gid in self._locked_group_ids
+                if all(g.grupo_id != gid for g in self._groups_by_subject.get(code, []))
+            ]
         else:
             self._selected_subjects.append(code)
         self.catalogChanged.emit()
+        self.planBChanged.emit()
 
     @Slot()
     def clearSelectedSubjects(self) -> None:
         self._selected_subjects.clear()
         self._selected_disciplines.clear()
         self._teacher_prefs.clear()
+        self._preferred_group_by_subject.clear()
+        self._locked_group_ids.clear()
         self.catalogChanged.emit()
+        self.planBChanged.emit()
 
     @Slot(str, str)
     def toggleDiscipline(self, subject_code: str, discipline_name: str) -> None:
@@ -913,6 +1382,85 @@ class PlannerBuilderViewModel(BaseViewModel):
 
         self.catalogChanged.emit()
 
+    def _promote_first_alternative_teacher(self, code: str) -> None:
+        """Si ya no existe docente preferido pero hay alternativos, asciende el primero a preferido."""
+        cur = self._teacher_prefs.get(code, [])
+        if not cur:
+            self._teacher_prefs.pop(code, None)
+            return
+        if not any(tp["nivel"] == "preferido" for tp in cur):
+            cur[0] = {**cur[0], "nivel": "preferido"}
+            self._teacher_prefs[code] = cur
+
+    def _clear_subject_group_selection(self, code: str) -> None:
+        self._preferred_group_by_subject.pop(code, None)
+        subj_gids = {g.grupo_id for g in self._groups_by_subject.get(code, [])}
+        if subj_gids:
+            self._locked_group_ids = [gid for gid in self._locked_group_ids if gid not in subj_gids]
+
+    @Slot(str, int, str)
+    def selectSubjectGroup(self, subject_code: str, group_id: int, mode: str) -> None:
+        """Selecciona/deselecciona un grupo especifico con sincronizacion bidireccional Docente <-> Grupo (Caso 4)."""
+        code = subject_code.strip().upper()
+        gid = int(group_id)
+        clean_mode = mode.strip().lower()
+        if not code:
+            return
+
+        subj_groups = self._groups_by_subject.get(code, [])
+        grp = next((g for g in subj_groups if g.grupo_id == gid), None)
+
+        if clean_mode == "ninguno" or grp is None:
+            # Al deseleccionar el grupo, quitar su docente preferido y ascender el alternativo si existe
+            prev_gid = self._preferred_group_by_subject.get(code)
+            if prev_gid is None:
+                prev_gid = next(
+                    (g.grupo_id for g in subj_groups if g.grupo_id in self._locked_group_ids),
+                    None,
+                )
+            prev_grp = next((g for g in subj_groups if g.grupo_id == prev_gid), grp)
+            self._clear_subject_group_selection(code)
+            if prev_grp is not None:
+                t_info = self._primary_teacher_for_group(prev_grp)
+                if t_info is not None:
+                    tid = t_info[0]
+                    remaining = [
+                        tp for tp in self._teacher_prefs.get(code, []) if tp["id"] != tid
+                    ]
+                    if remaining:
+                        self._teacher_prefs[code] = remaining
+                        self._promote_first_alternative_teacher(code)
+                    else:
+                        self._teacher_prefs.pop(code, None)
+            self.catalogChanged.emit()
+            self.planBChanged.emit()
+            return
+
+        # Seleccionar grupo como preferido (blando Nivel 1) o fijado (duro)
+        self._clear_subject_group_selection(code)
+        self._preferred_group_by_subject[code] = gid
+        if clean_mode == "fijado":
+            if gid in self._excluded_group_ids:
+                self._excluded_group_ids.remove(gid)
+            if gid not in self._locked_group_ids:
+                self._locked_group_ids.append(gid)
+
+        # Sincronizacion automatica: fijar como docente preferido al docente del grupo elegido,
+        # conservando cualquier otro docente que el usuario tenga como alternativo.
+        t_info = self._primary_teacher_for_group(grp)
+        if t_info is not None:
+            tid, tname = t_info
+            cur = [
+                tp
+                for tp in self._teacher_prefs.get(code, [])
+                if tp["id"] != tid and tp["nivel"] != "preferido"
+            ]
+            cur.insert(0, {"id": tid, "nombre": tname, "nivel": "preferido"})
+            self._teacher_prefs[code] = cur
+
+        self.catalogChanged.emit()
+        self.planBChanged.emit()
+
     @Slot(str, str, str, str)
     def setTeacherPreference(
         self, subject_code: str, teacher_id: str, teacher_name: str, level: str
@@ -923,27 +1471,61 @@ class PlannerBuilderViewModel(BaseViewModel):
         if level == "indiferente":
             if not teacher_id:
                 self._teacher_prefs.pop(code, None)
+                self._clear_subject_group_selection(code)
             else:
+                was_preferred = any(
+                    tp["id"] == teacher_id and tp["nivel"] == "preferido"
+                    for tp in self._teacher_prefs.get(code, [])
+                )
                 remaining = [
                     tp for tp in self._teacher_prefs.get(code, []) if tp["id"] != teacher_id
                 ]
                 if remaining:
                     self._teacher_prefs[code] = remaining
+                    if was_preferred:
+                        self._promote_first_alternative_teacher(code)
                 else:
                     self._teacher_prefs.pop(code, None)
+                # Si se deselecciona el docente vinculado al grupo elegido, deseleccionar el grupo tambien
+                sel_gid = self._preferred_group_by_subject.get(code)
+                if sel_gid is not None:
+                    sel_grp = next(
+                        (g for g in self._groups_by_subject.get(code, []) if g.grupo_id == sel_gid),
+                        None,
+                    )
+                    t_info = self._primary_teacher_for_group(sel_grp) if sel_grp else None
+                    if was_preferred or (t_info is not None and t_info[0] == teacher_id):
+                        self._clear_subject_group_selection(code)
         elif not teacher_id:
             self._teacher_prefs.pop(code, None)
+            self._clear_subject_group_selection(code)
         elif level == "preferido":
             cur = [tp for tp in self._teacher_prefs.get(code, []) if tp["id"] != teacher_id]
-            # Degradar cualquier preferido anterior a alternativo solo si se solicita cambiar, o reemplazarlo limpiamente
             cur = [tp for tp in cur if tp["nivel"] != "preferido"]
             cur.insert(0, {"id": teacher_id, "nombre": teacher_name, "nivel": "preferido"})
             self._teacher_prefs[code] = cur
+            # Si el grupo seleccionado no pertenece al nuevo docente preferido, limpiarlo
+            sel_gid = self._preferred_group_by_subject.get(code)
+            if sel_gid is not None:
+                sel_grp = next(
+                    (g for g in self._groups_by_subject.get(code, []) if g.grupo_id == sel_gid),
+                    None,
+                )
+                t_info = self._primary_teacher_for_group(sel_grp) if sel_grp else None
+                if t_info is None or t_info[0] != teacher_id:
+                    self._clear_subject_group_selection(code)
         elif level == "alternativo":
+            was_preferred = any(
+                tp["id"] == teacher_id and tp["nivel"] == "preferido"
+                for tp in self._teacher_prefs.get(code, [])
+            )
             cur = [tp for tp in self._teacher_prefs.get(code, []) if tp["id"] != teacher_id]
             cur.append({"id": teacher_id, "nombre": teacher_name, "nivel": "alternativo"})
             self._teacher_prefs[code] = cur
+            if was_preferred:
+                self._clear_subject_group_selection(code)
         self.catalogChanged.emit()
+        self.planBChanged.emit()
 
     # --- Slots de preferencias duras/blandas ---
 
@@ -1190,6 +1772,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             campus_transition_buffer_minutes=self._campus_buffer_min,
             upc09_exclusive_day=self._upc_exclusive_day,
             selected_disciplines={k: list(v) for k, v in self._selected_disciplines.items()},
+            preferred_group_ids=list(self._preferred_group_by_subject.values()),
             locked_group_ids=list(self._locked_group_ids),
             excluded_group_ids=list(self._excluded_group_ids),
             soft_start_min=self._soft_start_hour * 60,
@@ -1267,6 +1850,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._cancel_event = None
             self._last_result = res
             self._selected_alt_index = 0
+            self._persist_generation_draft()
             self.resultsChanged.emit()
 
             if res.alternativas and not res.alternativas[0].es_parcial:
@@ -1309,7 +1893,120 @@ class PlannerBuilderViewModel(BaseViewModel):
         clamped = max(0, min(int(index), len(self._last_result.alternativas) - 1))
         if clamped != self._selected_alt_index:
             self._selected_alt_index = clamped
+            self._persist_generation_draft()
             self.resultsChanged.emit()
+
+    def _execute_suggestion(self, sugg: InfeasibilitySuggestion) -> None:
+        """Aplica una sugerencia accionable del Caso 3 / Caso 4 y relanza la generacion."""
+        act = sugg.codigo_accion
+        params = sugg.parametros
+        if act == "ALLOW_SATURDAYS":
+            self._allow_saturdays = True
+            self.preferencesChanged.emit()
+        elif act == "REMOVE_FORBIDDEN_WINDOW":
+            d = int(params.get("dia_semana", 0))  # type: ignore[call-overload]
+            sh = int(params.get("hora_inicio_min", 0)) // 60  # type: ignore[call-overload]
+            eh = int(params.get("hora_fin_min", 0)) // 60  # type: ignore[call-overload]
+            self._forbidden_windows = [
+                w
+                for w in self._forbidden_windows
+                if not (
+                    int(w["dia_semana"]) == d
+                    and int(w["start_hour"]) == sh
+                    and int(w["end_hour"]) == eh
+                )
+            ]
+            self.preferencesChanged.emit()
+        elif act == "RELAX_HARD_RANGE":
+            self._hard_start_enabled = False
+            self._hard_end_enabled = False
+            self.preferencesChanged.emit()
+        elif act == "RELAX_TEACHER_FILTER":
+            subj = str(params.get("asignatura_codigo", "")).strip().upper()
+            if subj:
+                self._teacher_prefs.pop(subj, None)
+                self._clear_subject_group_selection(subj)
+                self.catalogChanged.emit()
+                self.planBChanged.emit()
+        elif act == "RELAX_DISCIPLINE_FILTER":
+            subj = str(params.get("asignatura_codigo", "")).strip().upper()
+            if subj:
+                all_discs = [d["name"] for d in self._disciplines_by_subject.get(subj, [])]
+                if all_discs:
+                    self._selected_disciplines[subj] = all_discs
+                else:
+                    self._selected_disciplines.pop(subj, None)
+                self.catalogChanged.emit()
+        elif act == "DISABLE_UPC09_EXCLUSIVE_DAY":
+            self._upc_exclusive_day = False
+            self.preferencesChanged.emit()
+        elif act == "UNLOCK_GROUP":
+            gid = int(params.get("grupo_id", -1))  # type: ignore[call-overload]
+            if gid in self._locked_group_ids:
+                self._locked_group_ids.remove(gid)
+            for sc, pgid in list(self._preferred_group_by_subject.items()):
+                if pgid == gid:
+                    self._preferred_group_by_subject.pop(sc, None)
+            self.catalogChanged.emit()
+            self.planBChanged.emit()
+        elif act == "DOWNGRADE_LOCKED_TO_PREFERRED":
+            gid = int(params.get("grupo_id", -1))  # type: ignore[call-overload]
+            subj = str(params.get("asignatura_codigo", "")).strip().upper()
+            if gid in self._locked_group_ids:
+                self._locked_group_ids.remove(gid)
+            if subj and gid > 0:
+                self._preferred_group_by_subject[subj] = gid
+            self.catalogChanged.emit()
+            self.planBChanged.emit()
+        elif act == "LOCK_PREFERRED_GROUP":
+            gid = int(params.get("grupo_id", -1))  # type: ignore[call-overload]
+            if gid > 0 and gid not in self._locked_group_ids:
+                self._locked_group_ids.append(gid)
+            self.catalogChanged.emit()
+            self.planBChanged.emit()
+        elif act == "INCLUDE_REGIONAL":
+            self._exclude_regional = False
+            self.preferencesChanged.emit()
+            self.catalogChanged.emit()
+        elif act == "INCLUDE_ADMIN":
+            self._exclude_admin = False
+            self.preferencesChanged.emit()
+            self.catalogChanged.emit()
+        elif act == "REDUCE_CAMPUS_BUFFER":
+            self._campus_buffer_min = max(0, int(params.get("minutes", 0)))  # type: ignore[call-overload]
+            self.preferencesChanged.emit()
+        elif act == "CLEAR_EXCLUDED_GROUPS":
+            subj = str(params.get("asignatura_codigo", "")).strip().upper()
+            if subj:
+                subj_gids = {g.grupo_id for g in self._groups_by_subject.get(subj, [])}
+                self._excluded_group_ids = [
+                    gid for gid in self._excluded_group_ids if gid not in subj_gids
+                ]
+            else:
+                self._excluded_group_ids.clear()
+            self.planBChanged.emit()
+        else:
+            return
+
+        self._persist_generation_draft()
+        self.generateSchedules()
+
+    @Slot(int)
+    def applyDiagnosticSuggestion(self, index: int) -> None:
+        if not self._last_result or not self._last_result.sugerencias_correccion:
+            return
+        idx = int(index)
+        if 0 <= idx < len(self._last_result.sugerencias_correccion):
+            self._execute_suggestion(self._last_result.sugerencias_correccion[idx])
+
+    @Slot(int)
+    def applyAlternativeSuggestion(self, index: int) -> None:
+        alt = self._current_alternative()
+        if alt is None or not alt.sugerencias_accion:
+            return
+        idx = int(index)
+        if 0 <= idx < len(alt.sugerencias_accion):
+            self._execute_suggestion(alt.sugerencias_accion[idx])
 
     @Slot(str, bool)
     def saveSelectedAlternative(self, custom_name: str, mark_as_enrolled: bool) -> None:

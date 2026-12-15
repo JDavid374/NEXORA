@@ -38,6 +38,9 @@ from nexora.application.use_cases.planner.edit_schedule import EditScheduleUseCa
 from nexora.application.use_cases.planner.export_schedule_pdf import ExportSchedulePdfUseCase
 from nexora.application.use_cases.planner.generate_schedules import GenerateSchedulesUseCase
 from nexora.application.use_cases.planner.import_academic_offer import ImportAcademicOfferUseCase
+from nexora.application.use_cases.planner.import_schedule_from_pdf import (
+    ImportScheduleFromPdfUseCase,
+)
 from nexora.application.use_cases.planner.resolve_reconciliation_ambiguity import (
     ResolveReconciliationAmbiguityUseCase,
 )
@@ -70,6 +73,7 @@ from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
 from nexora.infrastructure.optimization.highs_schedule_solver import HiGHSScheduleSolver
 from nexora.infrastructure.pdf.academusoft_parser import AcademusoftParser
 from nexora.infrastructure.pdf.ocr_fallback import PyTesseractOcrAdapter
+from nexora.infrastructure.pdf.schedule_pdf_importer import SchedulePdfImporter
 from nexora.infrastructure.persistence.database.backup_archive import (
     restore_integral_backup_zip,
     verify_backup_archive,
@@ -145,6 +149,7 @@ class AppContainer:
     save_schedule_uc: SaveScheduleVersionUseCase
     edit_schedule_uc: EditScheduleUseCase
     export_schedule_pdf_uc: ExportSchedulePdfUseCase
+    import_schedule_pdf_uc: ImportScheduleFromPdfUseCase
     manage_calendar_events_uc: ManageCalendarEventsUseCase
     import_ics_uc: ImportIcsCalendarUseCase
     manage_daily_capacity_uc: ManageDailyCapacityUseCase
@@ -556,6 +561,11 @@ def build_app_container(
         pdf_exporter=pdf_exporter,
         uow_factory=_uow_factory,
     )
+    import_schedule_pdf_uc = ImportScheduleFromPdfUseCase(
+        pdf_importer=SchedulePdfImporter(),
+        uow_factory=_uow_factory,
+        event_bus=event_bus,
+    )
     export_plan_pdf_uc = ExportPlanPdfUseCase(
         pdf_exporter=pdf_exporter,
         uow_factory=_uow_factory,
@@ -573,6 +583,7 @@ def build_app_container(
     my_schedule_vm = MyScheduleViewModel(
         edit_uc=edit_schedule_uc,
         export_pdf_uc=export_schedule_pdf_uc,
+        import_pdf_uc=import_schedule_pdf_uc,
         builder_vm=planner_builder_vm,
         uow_factory=_uow_factory,
         config=config,
@@ -635,6 +646,7 @@ def build_app_container(
         save_schedule_uc=save_schedule_uc,
         edit_schedule_uc=edit_schedule_uc,
         export_schedule_pdf_uc=export_schedule_pdf_uc,
+        import_schedule_pdf_uc=import_schedule_pdf_uc,
         manage_calendar_events_uc=manage_calendar_events_uc,
         import_ics_uc=import_ics_uc,
         manage_daily_capacity_uc=manage_daily_capacity_uc,
@@ -651,6 +663,9 @@ def build_app_container(
 
 def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> None:
     """Registra fuentes embebidas (estricto), rutas QML, inyecta ViewModels y carga Main.qml."""
+    app_inst = QGuiApplication.instance()
+    if isinstance(app_inst, QGuiApplication):
+        app_inst.styleHints().setWheelScrollLines(8)
     load_embedded_fonts(container.paths.fonts_dir, strict=True)
 
     qml_dir = container.paths.qml_dir

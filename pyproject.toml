@@ -27,6 +27,7 @@ nexora = [
     "presentation/qml/dialogs/*",
     "presentation/qml/pages/*.qml",
     "presentation/qml/pages/*/*.qml",
+    "resources/branding/*.ico",
     "resources/branding/*.png",
     "resources/branding/*.svg",
     "resources/fonts/*.ttf",

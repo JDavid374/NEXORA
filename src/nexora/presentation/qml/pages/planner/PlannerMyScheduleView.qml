@@ -12,6 +12,15 @@ ColumnLayout {
 
     property int viewMode: 0 // 0 = Semanal, 1 = Diaria, 2 = Detalle y Editor manual
     property string pdfPageFormat: "LETTER"
+    property var selectedClassDetail: null
+    property int pendingDeleteManualGroupId: -1
+    property string pendingDeleteManualLabel: ""
+
+    function requestDeleteManualGroup(gid, label) {
+        pendingDeleteManualGroupId = gid
+        pendingDeleteManualLabel = label
+        deleteManualSubjectPopup.open()
+    }
 
     readonly property var viewTabs: ["Semanal", "Diaria", "Detalle y Editor manual"]
     readonly property var dayButtons: [
@@ -26,6 +35,259 @@ ColumnLayout {
 
     function formatHourLabel(h) {
         return (h < 10 ? "0" : "") + h + ":00"
+    }
+
+    // Pop-up de detalle completo al hacer clic sobre una clase en Mi horario
+    NexoraPopup {
+        id: classDetailPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 20
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.surfaceElevated
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        ColumnLayout {
+            id: clsDetailCol
+            width: parent.width
+            spacing: 10
+            readonly property var cls: mySchedRoot.selectedClassDetail
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    width: 6
+                    height: 36
+                    radius: 3
+                    color: clsDetailCol.cls ? clsDetailCol.cls.color : Theme.primary
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        text: clsDetailCol.cls ? clsDetailCol.cls.asignatura_nombre : ""
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: 16
+                        font.weight: Font.Bold
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        NexoraBadge {
+                            text: clsDetailCol.cls
+                                  ? (clsDetailCol.cls.asignatura_codigo + " · G" + clsDetailCol.cls.grupo)
+                                  : ""
+                            tone: Theme.plannerAccent
+                        }
+                        NexoraBadge {
+                            visible: Boolean(clsDetailCol.cls && clsDetailCol.cls.fijado)
+                            text: "FIJADO"
+                            tone: Theme.success
+                        }
+                        NexoraBadge {
+                            visible: Boolean(clsDetailCol.cls && clsDetailCol.cls.es_override_manual)
+                            text: "MANUAL"
+                            tone: Theme.warning
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: Theme.border
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                rowSpacing: 6
+                columnSpacing: 12
+
+                Text { text: "Horario:"; font.family: Theme.fontBody; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textSecondary }
+                Text {
+                    Layout.fillWidth: true
+                    text: clsDetailCol.cls
+                          ? (clsDetailCol.cls.dia_label + " · " + clsDetailCol.cls.hora_exacta + " (" + clsDetailCol.cls.horas_semanales + " h/sem)")
+                          : ""
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    font.weight: Font.Bold
+                    color: Theme.primary
+                    wrapMode: Text.WordWrap
+                }
+
+                Text { text: "Docente:"; font.family: Theme.fontBody; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textSecondary }
+                Text {
+                    Layout.fillWidth: true
+                    text: clsDetailCol.cls ? clsDetailCol.cls.docente : ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textPrimary
+                    wrapMode: Text.WordWrap
+                }
+
+                Text { text: "Ubicación:"; font.family: Theme.fontBody; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textSecondary }
+                Text {
+                    Layout.fillWidth: true
+                    text: clsDetailCol.cls ? (clsDetailCol.cls.ubicacion + " [" + clsDetailCol.cls.zona + "]") : ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textPrimary
+                    wrapMode: Text.WordWrap
+                }
+
+                Text { text: "Vigencia:"; font.family: Theme.fontBody; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textSecondary }
+                Text {
+                    Layout.fillWidth: true
+                    text: clsDetailCol.cls ? (clsDetailCol.cls.vigencia || "Todo el periodo") : ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    visible: Boolean(clsDetailCol.cls && clsDetailCol.cls.notas)
+                    text: "Notas:"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
+                }
+                Text {
+                    visible: Boolean(clsDetailCol.cls && clsDetailCol.cls.notas)
+                    Layout.fillWidth: true
+                    text: clsDetailCol.cls ? (clsDetailCol.cls.notas || "") : ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textPrimary
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+
+                NexoraButton {
+                    visible: Boolean(clsDetailCol.cls && clsDetailCol.cls.es_override_manual)
+                    text: "Eliminar manual"
+                    variant: "danger"
+                    implicitHeight: 32
+                    onClicked: {
+                        var c = clsDetailCol.cls
+                        classDetailPopup.close()
+                        if (c) {
+                            mySchedRoot.requestDeleteManualGroup(
+                                c.grupo_id,
+                                c.asignatura_nombre + " (" + c.asignatura_codigo + " · G" + c.grupo + ")"
+                            )
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                NexoraButton {
+                    text: "Ir al Editor manual"
+                    variant: "secondary"
+                    implicitHeight: 32
+                    onClicked: {
+                        classDetailPopup.close()
+                        mySchedRoot.viewMode = 2
+                    }
+                }
+
+                NexoraButton {
+                    text: "Cerrar"
+                    variant: "primary"
+                    implicitHeight: 32
+                    onClicked: classDetailPopup.close()
+                }
+            }
+        }
+    }
+
+    // Pop-up de confirmacion para eliminar permanentemente una asignatura creada a mano
+    NexoraPopup {
+        id: deleteManualSubjectPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 440
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 20
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.surfaceElevated
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                text: "Eliminar asignatura manual"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                text: "¿Deseas eliminar permanentemente \"" + mySchedRoot.pendingDeleteManualLabel + "\"? Se quitará del horario actual y del catálogo del periodo. Esta acción no se puede deshacer."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    implicitHeight: 34
+                    onClicked: deleteManualSubjectPopup.close()
+                }
+                NexoraButton {
+                    text: "Eliminar permanentemente"
+                    variant: "danger"
+                    implicitHeight: 34
+                    onClicked: {
+                        myScheduleVm.deleteManualGroupPermanently(mySchedRoot.pendingDeleteManualGroupId)
+                        deleteManualSubjectPopup.close()
+                    }
+                }
+            }
+        }
     }
 
     // Pop-up para crear una asignatura manual / especial (electivas, proyecto de grado, etc.)
@@ -331,6 +593,134 @@ ColumnLayout {
         }
     }
 
+    FileDialog {
+        id: importSchedulePdfDialog
+        title: "Seleccionar PDF de horario (Academusoft Horario Estudiante o PDF NEXORA)"
+        nameFilters: ["Documentos PDF (*.pdf)"]
+        onAccepted: {
+            importSchedulePopup.selectedPdfUrl = selectedFile.toString()
+        }
+    }
+
+    NexoraPopup {
+        id: importSchedulePopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 480
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 20
+
+        property string selectedPdfUrl: ""
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.surfaceElevated
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text {
+                text: "Importar horario desde PDF"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                text: "Soporta el reporte «Horario Estudiante» de Academusoft 4.0 (por filas de asignatura) y horarios exportados desde NEXORA. Se convertirá automáticamente a la matriz semanal por horas."
+                font.family: Theme.fontBody
+                font.pixelSize: 11
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                NexoraButton {
+                    text: "Elegir archivo PDF..."
+                    variant: "secondary"
+                    implicitHeight: 34
+                    onClicked: importSchedulePdfDialog.open()
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: importSchedulePopup.selectedPdfUrl.length > 0
+                          ? importSchedulePopup.selectedPdfUrl.split("/").pop()
+                          : "Ningún archivo seleccionado"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    color: importSchedulePopup.selectedPdfUrl.length > 0 ? Theme.primary : Theme.textSecondary
+                    elide: Text.ElideMiddle
+                }
+            }
+
+            TextField {
+                id: importScheduleNameInput
+                Layout.fillWidth: true
+                placeholderText: "Nombre opcional del horario (ej. Horario 2026-2 Matriculado)..."
+                color: Theme.textPrimary
+                placeholderTextColor: Theme.textSecondary
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: importScheduleNameInput.activeFocus ? Theme.focus : Theme.border
+                }
+            }
+
+            NexoraCheckBox {
+                id: importScheduleEnrolledCheck
+                Layout.fillWidth: true
+                text: "Marcar directamente como horario MATRICULADO"
+                checked: false
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "ghost"
+                    implicitHeight: 34
+                    onClicked: importSchedulePopup.close()
+                }
+
+                NexoraButton {
+                    text: "Importar horario"
+                    variant: "primary"
+                    implicitHeight: 34
+                    enabled: importSchedulePopup.selectedPdfUrl.length > 0 && !myScheduleVm.busy
+                    onClicked: {
+                        myScheduleVm.importScheduleFromPdf(
+                            importSchedulePopup.selectedPdfUrl,
+                            importScheduleNameInput.text,
+                            importScheduleEnrolledCheck.checked
+                        )
+                        importSchedulePopup.selectedPdfUrl = ""
+                        importScheduleNameInput.text = ""
+                        importScheduleEnrolledCheck.checked = false
+                        importSchedulePopup.close()
+                    }
+                }
+            }
+        }
+    }
+
     // Pop-up de confirmacion antes de eliminar un horario guardado (HALLAZGO-12)
     NexoraPopup {
         id: deleteSchedulePopup
@@ -404,6 +794,21 @@ ColumnLayout {
                   ? "Historial versionado inmutable, editor manual con validación en vivo y exportación corporativa PDF."
                   : "Aún no tienes horarios guardados. Usa 'Creación de horario → Generar horario (HiGHS)' para guardar tu primera opción."
 
+        // Boton siempre visible cuando no hay horarios guardados para importar directamente desde PDF
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            visible: myScheduleVm.schedules.length === 0
+
+            NexoraButton {
+                text: "Importar horario desde PDF"
+                implicitHeight: 34
+                variant: "primary"
+                enabled: !myScheduleVm.busy
+                onClicked: importSchedulePopup.open()
+            }
+        }
+
         // Selector de horarios guardados
         Flow {
             Layout.fillWidth: true
@@ -446,6 +851,14 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
 
             NexoraButton {
+                text: "Ver en Calendario"
+                implicitHeight: 32
+                variant: "secondary"
+                enabled: myScheduleVm.selectedScheduleId > 0
+                onClicked: myScheduleVm.openSelectedInCalendar()
+            }
+
+            NexoraButton {
                 text: myScheduleVm.currentScheduleStatus === "matriculado" ? "✓ Matriculado" : "Marcar Matriculado"
                 implicitHeight: 32
                 variant: myScheduleVm.currentScheduleStatus === "matriculado" ? "primary" : "secondary"
@@ -459,6 +872,14 @@ ColumnLayout {
                 implicitHeight: 32
                 variant: "ghost"
                 onClicked: mySchedRoot.pdfPageFormat = mySchedRoot.pdfPageFormat === "LETTER" ? "A4" : "LETTER"
+            }
+
+            NexoraButton {
+                text: "Importar PDF"
+                implicitHeight: 32
+                variant: "secondary"
+                enabled: !myScheduleVm.busy
+                onClicked: importSchedulePopup.open()
             }
 
             NexoraButton {
@@ -556,8 +977,14 @@ ColumnLayout {
                     ColumnLayout {
                         id: weekGridCol
                         width: parent.width
-                        spacing: 5
+                        spacing: 6
                         readonly property var grid: myScheduleVm.weeklyGrid
+                        readonly property real slotHeight: 92
+                        readonly property real slotSpacing: 6
+                        readonly property real slotPitch: slotHeight + slotSpacing
+                        readonly property real totalGridHeight: grid.rows.length > 0
+                                                                ? grid.rows.length * slotHeight + (grid.rows.length - 1) * slotSpacing
+                                                                : 0
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -586,101 +1013,196 @@ ColumnLayout {
                             }
                         }
 
-                        Repeater {
-                            model: weekGridCol.grid.rows
-                            delegate: RowLayout {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                spacing: 6
+                        // Grilla proporcional continua: las clases en horas intermedias (ej. 07:00-09:00)
+                        // se posicionan una sola vez cruzando exactamente la mitad de ambos bloques de 2h.
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: weekGridCol.totalGridHeight
+                            spacing: 6
 
-                                Rectangle {
-                                    Layout.preferredWidth: 96
-                                    Layout.fillHeight: true
-                                    implicitHeight: 74
-                                    radius: Theme.radiusSm
-                                    color: Theme.surfaceSecondary
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.slot_label
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 11
-                                        font.weight: Font.Bold
-                                        color: Theme.textSecondary
-                                    }
-                                }
+                            // Columna izquierda de etiquetas de bloques de 2h
+                            Column {
+                                Layout.preferredWidth: 96
+                                Layout.preferredHeight: weekGridCol.totalGridHeight
+                                spacing: weekGridCol.slotSpacing
 
                                 Repeater {
-                                    model: modelData.cells
+                                    model: weekGridCol.grid.rows
                                     delegate: Rectangle {
                                         required property var modelData
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        implicitHeight: Math.max(74, wkCellCol.implicitHeight + 10)
+                                        width: 96
+                                        height: weekGridCol.slotHeight
                                         radius: Theme.radiusSm
-                                        color: Theme.surface
-                                        border.width: 1
-                                        border.color: Theme.border
+                                        color: Theme.surfaceSecondary
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.slot_label
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                }
+                            }
 
-                                        ColumnLayout {
-                                            id: wkCellCol
-                                            anchors.fill: parent
-                                            anchors.margins: 5
-                                            spacing: 4
+                            // Columnas por dia: fondo de franjas 2h + tarjetas posicionadas por hora exacta
+                            Repeater {
+                                model: weekGridCol.grid.day_columns
+                                delegate: Item {
+                                    id: dayColItem
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: weekGridCol.totalGridHeight
 
-                                            Repeater {
-                                                model: modelData
-                                                delegate: Rectangle {
-                                                    required property var modelData
+                                    // Fondo de celdas de 2 horas
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: weekGridCol.slotSpacing
+
+                                        Repeater {
+                                            model: weekGridCol.grid.rows.length
+                                            delegate: Rectangle {
+                                                width: dayColItem.width
+                                                height: weekGridCol.slotHeight
+                                                radius: Theme.radiusSm
+                                                color: Theme.surface
+                                                border.width: 1
+                                                border.color: Theme.border
+                                            }
+                                        }
+                                    }
+
+                                    // Tarjetas de sesion posicionadas exactamente segun su hora de inicio y fin
+                                    Repeater {
+                                        model: dayColItem.modelData.blocks
+                                        delegate: Rectangle {
+                                            id: sessionCard
+                                            required property var modelData
+                                            readonly property int colsCount: Math.max(1, Number(modelData.col_count || 1))
+                                            readonly property int colIdx: Number(modelData.col_index || 0)
+                                            readonly property real innerW: Math.max(20, dayColItem.width - 8)
+                                            readonly property bool isCompact: height < 58
+                                            x: 4 + (innerW / colsCount) * colIdx + (colIdx > 0 ? 2 : 0)
+                                            width: (innerW / colsCount) - (colsCount > 1 ? 2 : 0)
+                                            y: Number(modelData.top_ratio) * weekGridCol.slotPitch + 3
+                                            height: Math.max(40, Number(modelData.span_ratio) * weekGridCol.slotPitch - weekGridCol.slotSpacing - 6)
+                                            z: 2
+                                            radius: 6
+                                            color: cardHoverArea.containsMouse ? Theme.surfaceSecondary : Theme.surfaceElevated
+                                            border.width: cardHoverArea.containsMouse ? 2 : 1.5
+                                            border.color: modelData.color
+                                            clip: true
+
+                                            Behavior on color { ColorAnimation { duration: Motion.hoverTransition } }
+
+                                            Rectangle {
+                                                width: 4
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                radius: 4
+                                                color: modelData.color
+                                            }
+
+                                            // Diseno compacto (2 lineas limpias sin recorte) para clases de 1 hora
+                                            ColumnLayout {
+                                                visible: sessionCard.isCompact
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 6
+                                                anchors.topMargin: 3
+                                                anchors.bottomMargin: 3
+                                                spacing: 1
+
+                                                RowLayout {
                                                     Layout.fillWidth: true
-                                                    implicitHeight: blkCol.implicitHeight + 10
-                                                    radius: 5
-                                                    color: Theme.surfaceSecondary
-                                                    border.width: 1.5
-                                                    border.color: modelData.color
-
-                                                    Rectangle {
-                                                        width: 4
-                                                        anchors.left: parent.left
-                                                        anchors.top: parent.top
-                                                        anchors.bottom: parent.bottom
-                                                        radius: 4
-                                                        color: modelData.color
+                                                    spacing: 4
+                                                    Text {
+                                                        text: sessionCard.modelData.asignatura_codigo + " · " + sessionCard.modelData.asignatura_nombre
+                                                        font.family: Theme.fontDisplay
+                                                        font.pixelSize: 10
+                                                        font.weight: Font.Bold
+                                                        color: Theme.textPrimary
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
                                                     }
-
-                                                    ColumnLayout {
-                                                        id: blkCol
-                                                        anchors.fill: parent
-                                                        anchors.leftMargin: 10
-                                                        anchors.rightMargin: 6
-                                                        anchors.topMargin: 5
-                                                        anchors.bottomMargin: 5
-                                                        spacing: 2
-
-                                                        Text {
-                                                            text: modelData.asignatura_codigo + " · G" + modelData.grupo
-                                                            font.family: Theme.fontDisplay
-                                                            font.pixelSize: 11
-                                                            font.weight: Font.Bold
-                                                            color: Theme.textPrimary
-                                                            elide: Text.ElideRight
-                                                            Layout.fillWidth: true
-                                                        }
-                                                        Text {
-                                                            text: modelData.hora_exacta
-                                                            font.family: Theme.fontMono
-                                                            font.pixelSize: 10
-                                                            font.weight: Font.Bold
-                                                            color: Theme.primary
-                                                        }
-                                                        Text {
-                                                            text: modelData.ubicacion + " · " + modelData.docente
-                                                            font.family: Theme.fontBody
-                                                            font.pixelSize: 10
-                                                            color: Theme.textSecondary
-                                                            elide: Text.ElideRight
-                                                            Layout.fillWidth: true
-                                                        }
+                                                    Text {
+                                                        text: sessionCard.modelData.hora_exacta
+                                                        font.family: Theme.fontMono
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.Bold
+                                                        color: Theme.primary
                                                     }
+                                                }
+                                                Text {
+                                                    text: "G" + sessionCard.modelData.grupo + " · " + sessionCard.modelData.ubicacion + " · " + sessionCard.modelData.docente
+                                                    font.family: Theme.fontBody
+                                                    font.pixelSize: 9
+                                                    color: Theme.textSecondary
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            // Diseno completo (3 lineas con nombre de asignatura) para clases >= 2 horas
+                                            ColumnLayout {
+                                                visible: !sessionCard.isCompact
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 6
+                                                anchors.topMargin: 5
+                                                anchors.bottomMargin: 5
+                                                spacing: 2
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 4
+                                                    Text {
+                                                        text: sessionCard.modelData.asignatura_codigo + " · G" + sessionCard.modelData.grupo
+                                                        font.family: Theme.fontDisplay
+                                                        font.pixelSize: 11
+                                                        font.weight: Font.Bold
+                                                        color: Theme.textPrimary
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Text {
+                                                        text: sessionCard.modelData.hora_exacta
+                                                        font.family: Theme.fontMono
+                                                        font.pixelSize: 10
+                                                        font.weight: Font.Bold
+                                                        color: Theme.primary
+                                                    }
+                                                }
+                                                Text {
+                                                    text: sessionCard.modelData.asignatura_nombre
+                                                    font.family: Theme.fontBody
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                    color: Theme.textPrimary
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Text {
+                                                    text: sessionCard.modelData.ubicacion + " · " + sessionCard.modelData.docente
+                                                    font.family: Theme.fontBody
+                                                    font.pixelSize: 10
+                                                    color: Theme.textSecondary
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Item { Layout.fillHeight: true }
+                                            }
+
+                                            MouseArea {
+                                                id: cardHoverArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    mySchedRoot.selectedClassDetail = sessionCard.modelData
+                                                    classDetailPopup.open()
                                                 }
                                             }
                                         }
@@ -833,49 +1355,90 @@ ColumnLayout {
 
                     NexoraButton {
                         visible: myScheduleVm.hasDraftChanges
-                        text: "Guardar nueva versión (v" + (myScheduleVm.selectedVersionNumber + 1) + ")"
+                        text: myScheduleVm.hasDismissedConflicts && !myScheduleVm.hasBlockingConflicts
+                              ? "Guardar versión con excepciones (v" + (myScheduleVm.selectedVersionNumber + 1) + ")"
+                              : "Guardar nueva versión (v" + (myScheduleVm.selectedVersionNumber + 1) + ")"
                         implicitHeight: 32
                         variant: "primary"
-                        enabled: myScheduleVm.liveConflicts.length === 0
+                        enabled: myScheduleVm.canCommitDraft
                         onClicked: myScheduleVm.commitDraftEdit("Edición manual desde Mi horario")
                     }
                 }
 
-                // Alerta roja en vivo ante conflictos + sugerencias de reemplazo en 1 clic
+                // Alerta en vivo ante conflictos + opcion de omitir avisos de restriccion horaria
                 Rectangle {
                     visible: myScheduleVm.liveConflicts.length > 0
                     Layout.fillWidth: true
                     implicitHeight: confCol.implicitHeight + 16
                     height: implicitHeight
                     radius: Theme.radiusSm
-                    color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.14)
+                    color: myScheduleVm.hasBlockingConflicts
+                           ? Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.14)
+                           : Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.14)
                     border.width: 1.5
-                    border.color: Theme.error
+                    border.color: myScheduleVm.hasBlockingConflicts ? Theme.error : Theme.warning
 
                     ColumnLayout {
                         id: confCol
                         anchors.fill: parent
                         anchors.margins: 8
-                        spacing: 4
+                        spacing: 6
 
-                        Text {
-                            text: "⚠ Conflicto horario detectado en vivo (resuelve antes de guardar):"
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
-                            color: Theme.error
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: myScheduleVm.hasBlockingConflicts
+                                      ? "⚠ Conflicto horario detectado en vivo (resuelve u omite el aviso para guardar):"
+                                      : "⚠ Advertencias asumidas conscientemente (ya puedes guardar la nueva versión):"
+                                font.family: Theme.fontDisplay
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                                color: myScheduleVm.hasBlockingConflicts ? Theme.error : Theme.warning
+                                wrapMode: Text.WordWrap
+                            }
+
+                            NexoraButton {
+                                visible: myScheduleVm.hasDismissibleConflicts
+                                text: "Omitir avisos y continuar"
+                                implicitHeight: 26
+                                variant: "secondary"
+                                onClicked: myScheduleVm.dismissAllDismissibleConflicts()
+                            }
                         }
 
                         Repeater {
                             model: myScheduleVm.liveConflicts
-                            delegate: Text {
+                            delegate: RowLayout {
                                 required property var modelData
-                                text: "• " + modelData.mensaje
-                                font.family: Theme.fontBody
-                                font.pixelSize: 11
-                                color: Theme.textPrimary
-                                wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    text: (modelData.dismissed ? "✓ [Omitido] " : "• ") + modelData.mensaje
+                                    font.family: Theme.fontBody
+                                    font.pixelSize: 11
+                                    color: modelData.dismissed ? Theme.textSecondary : Theme.textPrimary
+                                    font.strikeout: Boolean(modelData.dismissed)
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+
+                                NexoraButton {
+                                    visible: !modelData.is_structural
+                                    text: modelData.dismissed ? "Restaurar aviso" : "Omitir aviso"
+                                    implicitHeight: 24
+                                    variant: modelData.dismissed ? "ghost" : "secondary"
+                                    onClicked: {
+                                        if (modelData.dismissed) {
+                                            myScheduleVm.restoreConflict(modelData.key)
+                                        } else {
+                                            myScheduleVm.dismissConflict(modelData.key)
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -894,6 +1457,37 @@ ColumnLayout {
                                     onClicked: myScheduleVm.swapGroupInDraft(modelData.old_grupo_id, modelData.new_grupo_id)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Franja compacta para eliminar permanentemente asignaturas creadas a mano en este periodo
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: myScheduleVm.manualGroups.length > 0
+
+                    Text {
+                        text: "Asignaturas manuales del periodo:"
+                        height: 26
+                        verticalAlignment: Text.AlignVCenter
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+
+                    Repeater {
+                        model: myScheduleVm.manualGroups
+                        delegate: NexoraButton {
+                            required property var modelData
+                            text: "✕ Eliminar " + modelData.asignatura_codigo + " · " + modelData.asignatura_nombre + " (G" + modelData.codigo_canonico + ")"
+                            implicitHeight: 26
+                            variant: "danger"
+                            onClicked: mySchedRoot.requestDeleteManualGroup(
+                                modelData.grupo_id,
+                                modelData.asignatura_nombre + " (" + modelData.asignatura_codigo + " · G" + modelData.codigo_canonico + ")"
+                            )
                         }
                     }
                 }
@@ -961,8 +1555,18 @@ ColumnLayout {
                                 NexoraButton {
                                     text: "Quitar"
                                     implicitHeight: 26
-                                    variant: "danger"
+                                    variant: "secondary"
                                     onClicked: myScheduleVm.removeGroupFromDraft(editCard.modelData.grupo_id)
+                                }
+                                NexoraButton {
+                                    visible: Boolean(editCard.modelData.es_override_manual)
+                                    text: "Eliminar manual"
+                                    implicitHeight: 26
+                                    variant: "danger"
+                                    onClicked: mySchedRoot.requestDeleteManualGroup(
+                                        editCard.modelData.grupo_id,
+                                        editCard.modelData.asignatura_nombre + " (" + editCard.modelData.asignatura_codigo + " · G" + editCard.modelData.codigo_canonico + ")"
+                                    )
                                 }
                             }
 

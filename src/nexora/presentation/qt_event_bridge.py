@@ -37,6 +37,9 @@ class QtEventBusBridge(QObject):
         )
         self._event_bus.subscribe("*", self._on_bus_event)
 
+    def publish(self, event: DomainEvent) -> None:
+        self._event_bus.publish(event)
+
     def subscribe(self, event_name: str, handler: EventHandler) -> None:
         with self._lock:
             handlers = self._subscribers[event_name]

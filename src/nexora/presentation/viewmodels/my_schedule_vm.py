@@ -14,6 +14,8 @@ from nexora.application.dto.schedule_dto import (
     CommitScheduleEditCommand,
     EditPreviewResult,
     ExportSchedulePdfCommand,
+    ImportScheduleFromPdfCommand,
+    ImportScheduleFromPdfResult,
     PendingManualGroupSpec,
     PreviewScheduleEditCommand,
 )
@@ -23,6 +25,9 @@ from nexora.application.use_cases.planner.edit_schedule import EditScheduleUseCa
 from nexora.application.use_cases.planner.export_schedule_pdf import (
     ExportSchedulePdfUseCase,
     build_suggested_schedule_pdf_filename,
+)
+from nexora.application.use_cases.planner.import_schedule_from_pdf import (
+    ImportScheduleFromPdfUseCase,
 )
 from nexora.application.use_cases.planner.save_schedule_version import SCHEDULE_UPDATED_EVENT
 from nexora.domain.entities.schedule import (
@@ -67,6 +72,16 @@ _COLOR_HEX = (
 )
 
 
+_STRUCTURAL_CONFLICT_TYPES = frozenset({"PERIODO_INCOMPATIBLE", "ASIGNATURA_DUPLICADA"})
+
+
+def _conflict_key(c: Any) -> str:
+    return (
+        f"{c.tipo}|{c.asignatura_a}|{c.grupo_a}|"
+        f"{c.asignatura_b or ''}|{c.grupo_b or ''}|{c.dia_semana}|{c.franja_texto}"
+    )
+
+
 class MyScheduleViewModel(BaseViewModel):
     """Gestiona horarios guardados, historial de versiones, editor manual con conflictos en vivo y PDF."""
 
@@ -74,6 +89,7 @@ class MyScheduleViewModel(BaseViewModel):
     detailChanged = Signal()
     draftChanged = Signal()
     planBRequested = Signal()
+    viewInCalendarRequested = Signal(int)
 
     def __init__(
         self,
@@ -86,11 +102,13 @@ class MyScheduleViewModel(BaseViewModel):
         shell_vm: AppShellViewModel,
         notifier: InAppNotifier,
         worker_pool: WorkerPool,
+        import_pdf_uc: ImportScheduleFromPdfUseCase | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(worker_pool=worker_pool, parent=parent)
         self._edit_uc = edit_uc
         self._export_pdf_uc = export_pdf_uc
+        self._import_pdf_uc = import_pdf_uc
         self._builder_vm = builder_vm
         self._uow_factory = uow_factory
         self._config = config
@@ -112,6 +130,7 @@ class MyScheduleViewModel(BaseViewModel):
         self._next_temp_manual_id: int = -1
         self._draft_dirty: bool = False
         self._draft_preview: EditPreviewResult | None = None
+        self._dismissed_conflict_keys: set[str] = set()
 
         self._event_bus.subscribe(SCHEDULE_UPDATED_EVENT, self._on_schedule_updated)
         self.refreshAll()
@@ -241,13 +260,123 @@ class MyScheduleViewModel(BaseViewModel):
     def weeklyGrid(self) -> dict[str, Any]:
         grupos, overrides = self._active_groups_for_display()
         if not grupos:
-            return {"days": [], "rows": []}
+            return {
+                "days": [],
+                "rows": [],
+                "day_columns": [],
+                "grid_start_min": 360,
+                "grid_end_min": 1080,
+                "slot_minutes": 120,
+            }
         all_ses = [s for g in grupos for s in g.sesiones]
         days, slots = compute_dynamic_schedule_axes(all_ses)
+        grid_start_min = slots[0][0] if slots else 360
+        grid_end_min = slots[-1][1] if slots else 1080
         subject_colors = {
             code: _COLOR_HEX[idx % len(_COLOR_HEX)]
             for idx, code in enumerate(sorted({g.asignatura_codigo for g in grupos}))
         }
+
+        def _make_entry(g: CandidateGroup, ov: GroupOverride | None, s: Any) -> dict[str, Any]:
+            doc_txt = (
+                f"{ov.docente_override} (Manual)"
+                if (ov and ov.docente_override)
+                else (
+                    " / ".join(s.docentes_oficiales)
+                    if s.docentes_oficiales
+                    else (
+                        f"{g.docente_inferido_nombre} (Inf.)"
+                        if g.docente_inferido_nombre
+                        else "NDOC"
+                    )
+                )
+            )
+            ubi_txt = (
+                f"{ov.ubicacion_override} (Manual)"
+                if (ov and ov.ubicacion_override)
+                else (
+                    s.ubicacion_canonica
+                    if not s.es_nref
+                    else (
+                        f"{g.ubicacion_inferida_nombre} (Inf.)"
+                        if g.ubicacion_inferida_nombre
+                        else "NREF"
+                    )
+                )
+            )
+            vig = (
+                f"{s.fecha_inicio.isoformat()} a {s.fecha_fin.isoformat()}"
+                if (s.fecha_inicio and s.fecha_fin)
+                else "Todo el periodo"
+            )
+            return {
+                "grupo_id": g.grupo_id,
+                "asignatura_codigo": g.asignatura_codigo,
+                "asignatura_nombre": g.asignatura_nombre,
+                "grupo": g.codigo_canonico,
+                "dia_semana": s.dia_semana,
+                "dia_label": DAY_NAMES_ES.get(s.dia_semana, str(s.dia_semana)),
+                "hora_inicio_min": s.hora_inicio_min,
+                "hora_fin_min": s.hora_fin_min,
+                "hora_exacta": (
+                    f"{format_minutes_hhmm(s.hora_inicio_min)}–"
+                    f"{format_minutes_hhmm(s.hora_fin_min)}"
+                ),
+                "ubicacion": ubi_txt,
+                "docente": doc_txt,
+                "zona": s.zona_sede.value,
+                "vigencia": vig,
+                "notas": (ov.notas or "") if ov else "",
+                "horas_semanales": round(g.total_weekly_minutes / 60.0, 1),
+                "fijado": bool(ov and ov.es_fijado_matriculado),
+                "es_override_manual": bool(g.es_override_manual),
+                "color": subject_colors[g.asignatura_codigo],
+                "top_ratio": round((s.hora_inicio_min - grid_start_min) / 120.0, 4),
+                "span_ratio": round(max(30, s.hora_fin_min - s.hora_inicio_min) / 120.0, 4),
+                "col_index": 0,
+                "col_count": 1,
+            }
+
+        # Columnas proporcionales por dia (cada sesion aparece UNA sola vez en su posicion exacta)
+        day_columns: list[dict[str, Any]] = []
+        for d in days:
+            blocks: list[dict[str, Any]] = []
+            for g in grupos:
+                ov = overrides.get(g.grupo_id)
+                for s in g.sesiones:
+                    if s.dia_semana == d:
+                        blocks.append(_make_entry(g, ov, s))
+            blocks.sort(key=lambda b: (int(b["hora_inicio_min"]), int(b["hora_fin_min"]), str(b["asignatura_codigo"])))
+            # Asignar carriles laterales solo si dos bloques se solapan (conflictos asumidos)
+            lanes_end: list[int] = []
+            for blk in blocks:
+                placed_lane = -1
+                for lane_idx, end_min in enumerate(lanes_end):
+                    if int(blk["hora_inicio_min"]) >= end_min:
+                        placed_lane = lane_idx
+                        lanes_end[lane_idx] = int(blk["hora_fin_min"])
+                        break
+                if placed_lane < 0:
+                    placed_lane = len(lanes_end)
+                    lanes_end.append(int(blk["hora_fin_min"]))
+                blk["col_index"] = placed_lane
+            for blk in blocks:
+                concurrent = [
+                    other
+                    for other in blocks
+                    if int(other["hora_inicio_min"]) < int(blk["hora_fin_min"])
+                    and int(blk["hora_inicio_min"]) < int(other["hora_fin_min"])
+                ]
+                max_lane = max((int(o["col_index"]) for o in concurrent), default=0)
+                blk["col_count"] = max(1, max_lane + 1)
+
+            day_columns.append(
+                {
+                    "day": d,
+                    "label": DAY_NAMES_ES.get(d, str(d)),
+                    "blocks": blocks,
+                }
+            )
 
         rows: list[dict[str, Any]] = []
         for slot_start, slot_end in slots:
@@ -258,49 +387,7 @@ class MyScheduleViewModel(BaseViewModel):
                     ov = overrides.get(g.grupo_id)
                     for s in g.sesiones:
                         if s.dia_semana == d and s.hora_inicio_min < slot_end and slot_start < s.hora_fin_min:
-                            doc_txt = (
-                                f"{ov.docente_override} (Manual)"
-                                if (ov and ov.docente_override)
-                                else (
-                                    " / ".join(s.docentes_oficiales)
-                                    if s.docentes_oficiales
-                                    else (
-                                        f"{g.docente_inferido_nombre} (Inf.)"
-                                        if g.docente_inferido_nombre
-                                        else "NDOC"
-                                    )
-                                )
-                            )
-                            ubi_txt = (
-                                f"{ov.ubicacion_override} (Manual)"
-                                if (ov and ov.ubicacion_override)
-                                else (
-                                    s.ubicacion_canonica
-                                    if not s.es_nref
-                                    else (
-                                        f"{g.ubicacion_inferida_nombre} (Inf.)"
-                                        if g.ubicacion_inferida_nombre
-                                        else "NREF"
-                                    )
-                                )
-                            )
-                            entries.append(
-                                {
-                                    "grupo_id": g.grupo_id,
-                                    "asignatura_codigo": g.asignatura_codigo,
-                                    "asignatura_nombre": g.asignatura_nombre,
-                                    "grupo": g.codigo_canonico,
-                                    "hora_exacta": (
-                                        f"{format_minutes_hhmm(s.hora_inicio_min)}–"
-                                        f"{format_minutes_hhmm(s.hora_fin_min)}"
-                                    ),
-                                    "ubicacion": ubi_txt,
-                                    "docente": doc_txt,
-                                    "zona": s.zona_sede.value,
-                                    "fijado": bool(ov and ov.es_fijado_matriculado),
-                                    "color": subject_colors[g.asignatura_codigo],
-                                }
-                            )
+                            entries.append(_make_entry(g, ov, s))
                 entries.sort(key=lambda x: str(x["hora_exacta"]))
                 cells.append(entries)
             rows.append(
@@ -313,6 +400,10 @@ class MyScheduleViewModel(BaseViewModel):
         return {
             "days": [{"day": d, "label": DAY_NAMES_ES.get(d, str(d))} for d in days],
             "rows": rows,
+            "day_columns": day_columns,
+            "grid_start_min": grid_start_min,
+            "grid_end_min": grid_end_min,
+            "slot_minutes": 120,
         }
 
     @Property(int, notify=detailChanged)
@@ -421,9 +512,36 @@ class MyScheduleViewModel(BaseViewModel):
                     "ubicacion_override": (ov.ubicacion_override or "") if ov else "",
                     "notas": (ov.notas or "") if ov else "",
                     "es_fijado_matriculado": bool(ov and ov.es_fijado_matriculado),
+                    "es_override_manual": bool(g.es_override_manual),
                     "sesiones_resumen": "\n".join(ses_lines),
                     "horas_semanales": round(g.total_weekly_minutes / 60.0, 1),
                     "alternative_groups": alt_groups,
+                }
+            )
+        return out
+
+    @Property(list, notify=detailChanged)
+    def manualGroups(self) -> list[dict[str, Any]]:
+        """Lista todas las asignaturas/grupos creados a mano en el periodo actual para poder eliminarlos."""
+        out: list[dict[str, Any]] = []
+        for g in sorted(
+            self._period_candidates,
+            key=lambda x: (x.asignatura_codigo, x.codigo_canonico),
+        ):
+            if not g.es_override_manual or g.grupo_id <= 0:
+                continue
+            ses_txt = " · ".join(
+                f"{_DAY_SHORT.get(s.dia_semana, str(s.dia_semana))} "
+                f"{format_minutes_hhmm(s.hora_inicio_min)}–{format_minutes_hhmm(s.hora_fin_min)}"
+                for s in g.sesiones
+            )
+            out.append(
+                {
+                    "grupo_id": g.grupo_id,
+                    "asignatura_codigo": g.asignatura_codigo,
+                    "asignatura_nombre": g.asignatura_nombre,
+                    "codigo_canonico": g.codigo_canonico,
+                    "sesiones_resumen": ses_txt or "Sin horario fijo",
                 }
             )
         return out
@@ -450,16 +568,76 @@ class MyScheduleViewModel(BaseViewModel):
     def liveConflicts(self) -> list[dict[str, Any]]:
         if not self._draft_preview:
             return []
-        return [
-            {
-                "tipo": c.tipo,
-                "asignatura_a": c.asignatura_a,
-                "asignatura_b": c.asignatura_b or "",
-                "franja": c.franja_texto,
-                "mensaje": c.mensaje,
-            }
+        name_by_code = {
+            g.asignatura_codigo.upper(): g.asignatura_nombre
+            for g in self._draft_preview.grupos
+        }
+        out: list[dict[str, Any]] = []
+        for c in self._draft_preview.conflicts:
+            key = _conflict_key(c)
+            is_struct = c.tipo in _STRUCTURAL_CONFLICT_TYPES
+            msg = c.mensaje
+            name_a = name_by_code.get(c.asignatura_a.upper(), "")
+            if name_a and name_a not in msg:
+                msg = msg.replace(c.asignatura_a, f"{name_a} ({c.asignatura_a})", 1)
+            if c.asignatura_b:
+                name_b = name_by_code.get(c.asignatura_b.upper(), "")
+                if name_b and name_b not in msg:
+                    msg = msg.replace(c.asignatura_b, f"{name_b} ({c.asignatura_b})", 1)
+            out.append(
+                {
+                    "key": key,
+                    "tipo": c.tipo,
+                    "asignatura_a": c.asignatura_a,
+                    "asignatura_b": c.asignatura_b or "",
+                    "franja": c.franja_texto,
+                    "mensaje": msg,
+                    "is_structural": is_struct,
+                    "dismissed": (not is_struct) and (key in self._dismissed_conflict_keys),
+                }
+            )
+        return out
+
+    def _has_blocking_conflicts(self) -> bool:
+        if not self._draft_preview or not self._draft_preview.conflicts:
+            return False
+        for c in self._draft_preview.conflicts:
+            if c.tipo in _STRUCTURAL_CONFLICT_TYPES:
+                return True
+            if _conflict_key(c) not in self._dismissed_conflict_keys:
+                return True
+        return False
+
+    def _has_dismissed_conflicts(self) -> bool:
+        if not self._draft_preview or not self._draft_preview.conflicts:
+            return False
+        return any(
+            c.tipo not in _STRUCTURAL_CONFLICT_TYPES
+            and _conflict_key(c) in self._dismissed_conflict_keys
             for c in self._draft_preview.conflicts
-        ]
+        )
+
+    @Property(bool, notify=draftChanged)
+    def hasBlockingConflicts(self) -> bool:
+        return self._has_blocking_conflicts()
+
+    @Property(bool, notify=draftChanged)
+    def hasDismissibleConflicts(self) -> bool:
+        if not self._draft_preview or not self._draft_preview.conflicts:
+            return False
+        return any(
+            c.tipo not in _STRUCTURAL_CONFLICT_TYPES
+            and _conflict_key(c) not in self._dismissed_conflict_keys
+            for c in self._draft_preview.conflicts
+        )
+
+    @Property(bool, notify=draftChanged)
+    def hasDismissedConflicts(self) -> bool:
+        return self._has_dismissed_conflicts()
+
+    @Property(bool, notify=draftChanged)
+    def canCommitDraft(self) -> bool:
+        return self._draft_dirty and not self._has_blocking_conflicts()
 
     @Property(list, notify=draftChanged)
     def liveSuggestions(self) -> list[dict[str, Any]]:
@@ -532,6 +710,7 @@ class MyScheduleViewModel(BaseViewModel):
 
     def _reset_draft_from_current_version(self) -> None:
         self._pending_manual_specs.clear()
+        self._dismissed_conflict_keys.clear()
         ver = self._current_version()
         if ver is None:
             self._draft_group_ids = []
@@ -661,6 +840,12 @@ class MyScheduleViewModel(BaseViewModel):
                 pending_manual_groups=list(self._pending_manual_specs.values()),
             )
         )
+        active_keys = {
+            _conflict_key(c)
+            for c in (self._draft_preview.conflicts if self._draft_preview else [])
+            if c.tipo not in _STRUCTURAL_CONFLICT_TYPES
+        }
+        self._dismissed_conflict_keys.intersection_update(active_keys)
         self.draftChanged.emit()
 
     @Slot(int)
@@ -670,6 +855,30 @@ class MyScheduleViewModel(BaseViewModel):
         self._selected_schedule_id = int(horario_id)
         self._selected_version_id = -1
         self.refreshAll()
+        # Si no hay horario MATRICULADO y el usuario selecciona un horario PLANIFICADO en Mi horario,
+        # sincronizar automaticamente la vista previa del Calendario para mostrar el seleccionado.
+        cur = self._current_schedule()
+        has_enrolled = any(h.tipo_estado == ScheduleStatus.MATRICULADO for h in self._schedules)
+        if cur is not None and cur.id is not None and (not has_enrolled or cur.tipo_estado == ScheduleStatus.MATRICULADO):
+            self._event_bus.publish(
+                DomainEvent(
+                    name="planner.schedule_preview_selected",
+                    payload={"horario_id": int(cur.id)},
+                )
+            )
+
+    @Slot()
+    def openSelectedInCalendar(self) -> None:
+        cur = self._current_schedule()
+        if cur is None or cur.id is None:
+            return
+        self._event_bus.publish(
+            DomainEvent(
+                name="planner.schedule_preview_selected",
+                payload={"horario_id": int(cur.id)},
+            )
+        )
+        self.viewInCalendarRequested.emit(int(cur.id))
 
     @Slot(int)
     def selectVersion(self, version_id: int) -> None:
@@ -758,6 +967,30 @@ class MyScheduleViewModel(BaseViewModel):
             self._draft_overrides.pop(gid, None)
             self._pending_manual_specs.pop(gid, None)
             self._run_live_preview()
+
+    @Slot(int)
+    def deleteManualGroupPermanently(self, group_id: int) -> None:
+        """Elimina permanentemente una asignatura/grupo manual del periodo y de los horarios."""
+        gid = int(group_id)
+        if gid < 0:
+            self.removeGroupFromDraft(gid)
+            return
+        try:
+            info = self._edit_uc.delete_manual_group(gid)
+        except Exception as exc:
+            self._notifier.notify(
+                "No se pudo eliminar asignatura manual",
+                str(exc),
+                NotificationLevel.ERROR,
+            )
+            return
+        self.refreshAll()
+        self._notifier.notify(
+            "Asignatura manual eliminada",
+            f"Se eliminó permanentemente {info.get('asignatura_nombre', '')} "
+            f"({info.get('asignatura_codigo', '')} · G{info.get('codigo_canonico', '')}).",
+            NotificationLevel.INFO,
+        )
 
     @Slot(str)
     def addSubjectToDraft(self, subject_code: str) -> None:
@@ -852,10 +1085,52 @@ class MyScheduleViewModel(BaseViewModel):
         self._run_live_preview()
 
     @Slot(str)
+    def dismissConflict(self, conflict_key: str) -> None:
+        """Permite al usuario asumir conscientemente un aviso horario no estructural."""
+        if not self._draft_preview:
+            return
+        for c in self._draft_preview.conflicts:
+            if _conflict_key(c) == conflict_key and c.tipo not in _STRUCTURAL_CONFLICT_TYPES:
+                self._dismissed_conflict_keys.add(conflict_key)
+                self.draftChanged.emit()
+                return
+
+    @Slot(str)
+    def restoreConflict(self, conflict_key: str) -> None:
+        if conflict_key in self._dismissed_conflict_keys:
+            self._dismissed_conflict_keys.discard(conflict_key)
+            self.draftChanged.emit()
+
+    @Slot()
+    def dismissAllDismissibleConflicts(self) -> None:
+        if not self._draft_preview:
+            return
+        changed = False
+        for c in self._draft_preview.conflicts:
+            if c.tipo not in _STRUCTURAL_CONFLICT_TYPES:
+                key = _conflict_key(c)
+                if key not in self._dismissed_conflict_keys:
+                    self._dismissed_conflict_keys.add(key)
+                    changed = True
+        if changed:
+            self.draftChanged.emit()
+
+    @Slot(str)
     def commitDraftEdit(self, motivo_nota: str = "Edición manual de horario") -> None:
         h = self._current_schedule()
         if h is None or h.id is None:
             return
+        if self._has_blocking_conflicts():
+            self._notifier.notify(
+                "Conflictos pendientes",
+                "Resuelve u omite los avisos horarios antes de guardar la nueva versión.",
+                NotificationLevel.WARNING,
+            )
+            return
+        allow_conflicts = self._has_dismissed_conflicts()
+        nota_final = motivo_nota.strip() or "Edición manual de horario"
+        if allow_conflicts and "excepción" not in nota_final.lower():
+            nota_final += " (con excepciones de restricción horaria asumidas manualmente)"
         min_gap, campus_buf, excl_days, h_start, h_end, forb_wins = self._active_edit_constraints()
         try:
             saved = self._edit_uc.commit_edit(
@@ -863,8 +1138,8 @@ class MyScheduleViewModel(BaseViewModel):
                     horario_id=h.id,
                     group_ids=list(self._draft_group_ids),
                     overrides=dict(self._draft_overrides),
-                    motivo_nota=motivo_nota.strip() or "Edición manual de horario",
-                    allow_conflicts=False,
+                    motivo_nota=nota_final,
+                    allow_conflicts=allow_conflicts,
                     min_gap_between_classes_minutes=min_gap,
                     campus_transition_buffer_minutes=campus_buf,
                     excluded_days=excl_days,
@@ -879,6 +1154,7 @@ class MyScheduleViewModel(BaseViewModel):
             return
 
         self._pending_manual_specs.clear()
+        self._dismissed_conflict_keys.clear()
         self._notifier.notify(
             "Nueva versión guardada",
             f"Se creó v{saved.version.numero_version} preservando el historial anterior.",
@@ -965,5 +1241,56 @@ class MyScheduleViewModel(BaseViewModel):
             self._shell_vm.hideLoading()
             self._set_error(err)
             self._notifier.notify("Error al exportar PDF", err, NotificationLevel.ERROR)
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    # --- Importacion directa de horario desde PDF (Academusoft Horario Estudiante / PDF NEXORA) ---
+
+    @Slot(str, str, bool)
+    def importScheduleFromPdf(
+        self,
+        file_url_or_path: str,
+        custom_name: str = "",
+        mark_as_enrolled: bool = False,
+    ) -> None:
+        if self._import_pdf_uc is None or not file_url_or_path.strip() or self.busy:
+            return
+        url = QUrl(file_url_or_path)
+        pdf_path = Path(url.toLocalFile()) if url.isLocalFile() else Path(file_url_or_path)
+        import_uc = self._import_pdf_uc
+        target_status = ScheduleStatus.MATRICULADO if mark_as_enrolled else ScheduleStatus.PLANIFICADO
+
+        self._set_busy(True)
+        self._shell_vm.showLoading("Importando horario desde PDF...", -1)
+        cmd = ImportScheduleFromPdfCommand(
+            pdf_path=pdf_path,
+            periodo_id=None,
+            nombre_horario=custom_name.strip(),
+            tipo_estado=target_status,
+        )
+
+        def _work() -> ImportScheduleFromPdfResult:
+            return import_uc.execute(cmd)
+
+        def _on_ok(res: ImportScheduleFromPdfResult) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            if res.horario.id is not None:
+                self._selected_schedule_id = int(res.horario.id)
+            if res.version.id is not None:
+                self._selected_version_id = int(res.version.id)
+            self.refreshAll()
+            self._notifier.notify(
+                "Horario importado desde PDF",
+                f"'{res.horario.nombre}' cargado con {res.imported_subjects_count} asignatura(s) "
+                f"y {res.imported_sessions_count} sesión(es).",
+                NotificationLevel.SUCCESS,
+            )
+
+        def _on_err(err: str) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            self._set_error(err)
+            self._notifier.notify("Error al importar horario PDF", err, NotificationLevel.ERROR)
 
         self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)

@@ -248,6 +248,8 @@ class CalendarViewModel(BaseViewModel):
 
         self._range_title: str = ""
         self._active_schedule_banner: str = ""
+        self._preview_schedule_id: int = -1
+        self._available_schedules: list[dict[str, Any]] = []
         self._week_days: list[dict[str, Any]] = []
         self._month_cells: list[dict[str, Any]] = []
         self._selected_day_summary: dict[str, Any] = {}
@@ -259,6 +261,7 @@ class CalendarViewModel(BaseViewModel):
         for topic in (
             CALENDAR_UPDATED_EVENT,
             "planner.schedule_updated",
+            "planner.schedule_preview_selected",
             "planner.offer_imported",
             "planner.period_deleted",
             "settings.daily_load_updated",
@@ -267,7 +270,11 @@ class CalendarViewModel(BaseViewModel):
 
         self.refresh()
 
-    def _on_domain_event(self, _evt: DomainEvent) -> None:
+    def _on_domain_event(self, evt: DomainEvent) -> None:
+        if evt.name == "planner.schedule_preview_selected":
+            hid = evt.payload.get("horario_id")
+            if isinstance(hid, int) and hid > 0:
+                self._preview_schedule_id = hid
         self.refresh()
 
     def reload_from_config(self, config: NexoraConfig) -> None:
@@ -301,6 +308,29 @@ class CalendarViewModel(BaseViewModel):
     @Property(str, notify=calendarChanged)
     def activeScheduleBanner(self) -> str:
         return self._active_schedule_banner
+
+    @Property(list, notify=calendarChanged)
+    def availableSchedules(self) -> list[dict[str, Any]]:
+        return self._available_schedules
+
+    @Property(int, notify=calendarChanged)
+    def selectedPreviewScheduleId(self) -> int:
+        return self._preview_schedule_id
+
+    @Property(int, notify=calendarChanged)
+    def selectedPreviewScheduleIndex(self) -> int:
+        for idx, item in enumerate(self._available_schedules):
+            if int(item["id"]) == self._preview_schedule_id:
+                return idx
+        return 0
+
+    @Slot(int)
+    def selectScheduleForPreview(self, horario_id: int) -> None:
+        target = int(horario_id)
+        if target == self._preview_schedule_id:
+            return
+        self._preview_schedule_id = target
+        self.refresh()
 
     @Property(list, notify=calendarChanged)
     def weekDays(self) -> list[dict[str, Any]]:
@@ -408,7 +438,32 @@ class CalendarViewModel(BaseViewModel):
         query_start = min(week_monday, month_grid_start)
         query_end = max(week_sunday, month_grid_end)
 
-        snap = self._query_uc.query_range(query_start, query_end, settings)
+        override_id = self._preview_schedule_id if self._preview_schedule_id > 0 else None
+        snap = self._query_uc.query_range(
+            query_start,
+            query_end,
+            settings,
+            horario_id_override=override_id,
+        )
+        valid_sched_ids = {opt.horario_id for opt in snap.available_schedules}
+        if self._preview_schedule_id > 0 and self._preview_schedule_id not in valid_sched_ids:
+            self._preview_schedule_id = -1
+
+        self._available_schedules = [
+            {
+                "id": -1,
+                "label": "Automático (Matriculado / Vigente)",
+                "tipo_estado": "auto",
+            },
+            *[
+                {
+                    "id": opt.horario_id,
+                    "label": f"{opt.nombre} ({opt.periodo_codigo}) [{opt.tipo_estado.upper()}]",
+                    "tipo_estado": opt.tipo_estado,
+                }
+                for opt in snap.available_schedules
+            ],
+        ]
         summary_by_day: dict[date, DailyAvailabilitySummary] = {
             s.fecha: s for s in snap.daily_summaries
         }
@@ -433,11 +488,18 @@ class CalendarViewModel(BaseViewModel):
                 f"{_MONTH_NAMES[self._selected_date.month]} {self._selected_date.year}"
             )
 
-        self._active_schedule_banner = (
-            f"Horario activo: {snap.active_schedule_name} ({snap.active_period_code})"
-            if snap.active_schedule_name
-            else "Sin horario guardado activo (mostrando eventos locales e .ics)"
-        )
+        if snap.active_schedule_name:
+            status_tag = (
+                f" [{snap.active_schedule_status.upper()}]" if snap.active_schedule_status else ""
+            )
+            prefix = "Vista previa" if self._preview_schedule_id > 0 else "Horario activo"
+            self._active_schedule_banner = (
+                f"{prefix}: {snap.active_schedule_name} ({snap.active_period_code}){status_tag}"
+            )
+        else:
+            self._active_schedule_banner = (
+                "Sin horario guardado activo (mostrando eventos locales e .ics)"
+            )
 
         # Construir los 7 dias de la semana
         week_out: list[dict[str, Any]] = []

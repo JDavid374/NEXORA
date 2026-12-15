@@ -423,6 +423,74 @@ RowLayout {
                                     }
                                 }
                             }
+
+                            // Selector opcional de grupo especifico con sincronizacion Docente <-> Grupo (Caso 4)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                visible: !subjPrefRow.modelData.needs_discipline_selection
+                                         && subjPrefRow.modelData.groups
+                                         && subjPrefRow.modelData.groups.length > 0
+
+                                Text {
+                                    text: "Grupo específico (opcional · clic: ★ Priorizar → 🔒 Fijar → Quitar):"
+                                    font.family: Theme.fontBody
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: Theme.textSecondary
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    NexoraButton {
+                                        text: "Grupo: Automático"
+                                        implicitHeight: 24
+                                        variant: subjPrefRow.modelData.selected_group_mode === "ninguno" ? "primary" : "ghost"
+                                        onClicked: plannerBuilderVm.selectSubjectGroup(
+                                            subjPrefRow.modelData.codigo, -1, "ninguno"
+                                        )
+                                    }
+
+                                    Repeater {
+                                        model: subjPrefRow.modelData.groups
+                                        delegate: NexoraButton {
+                                            required property var modelData
+                                            text: "G" + modelData.codigo_canonico
+                                                  + (modelData.mode === "preferido" ? " ★" : (modelData.mode === "fijado" ? " 🔒" : ""))
+                                                  + " · " + modelData.sesiones_corto
+                                            implicitHeight: 24
+                                            variant: modelData.mode === "fijado"
+                                                     ? "danger"
+                                                     : (modelData.mode === "preferido" ? "primary" : "secondary")
+                                            onClicked: {
+                                                if (modelData.mode === "ninguno") {
+                                                    plannerBuilderVm.selectSubjectGroup(
+                                                        subjPrefRow.modelData.codigo,
+                                                        modelData.grupo_id,
+                                                        "preferido"
+                                                    )
+                                                } else if (modelData.mode === "preferido") {
+                                                    plannerBuilderVm.selectSubjectGroup(
+                                                        subjPrefRow.modelData.codigo,
+                                                        modelData.grupo_id,
+                                                        "fijado"
+                                                    )
+                                                } else {
+                                                    plannerBuilderVm.selectSubjectGroup(
+                                                        subjPrefRow.modelData.codigo,
+                                                        modelData.grupo_id,
+                                                        "ninguno"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -869,6 +937,39 @@ RowLayout {
                             Layout.fillWidth: true
                         }
                     }
+
+                    // Soluciones sugeridas en 1 clic (Caso 3)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        spacing: 4
+                        visible: plannerBuilderVm.diagnosticActions.length > 0
+
+                        Text {
+                            text: "Soluciones sugeridas (1 clic para ajustar y reintentar):"
+                            font.family: Theme.fontBody
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: plannerBuilderVm.diagnosticActions
+                                delegate: NexoraButton {
+                                    required property var modelData
+                                    text: "⚡ " + modelData.sugerencia_texto
+                                    implicitHeight: 28
+                                    variant: "secondary"
+                                    enabled: !plannerBuilderVm.busy
+                                    onClicked: plannerBuilderVm.applyDiagnosticSuggestion(modelData.index)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -933,6 +1034,25 @@ RowLayout {
                             color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        spacing: 6
+                        visible: plannerBuilderVm.selectedAlternativeActions.length > 0
+
+                        Repeater {
+                            model: plannerBuilderVm.selectedAlternativeActions
+                            delegate: NexoraButton {
+                                required property var modelData
+                                text: "⚡ " + modelData.sugerencia_texto
+                                implicitHeight: 26
+                                variant: "secondary"
+                                enabled: !plannerBuilderVm.busy
+                                onClicked: plannerBuilderVm.applyAlternativeSuggestion(modelData.index)
+                            }
                         }
                     }
 
@@ -1075,9 +1195,16 @@ RowLayout {
                     subtitle: "Columnas dinámicas (omite días vacíos) y bloques de 2 horas"
 
                     ColumnLayout {
+                        id: previewGridCol
                         Layout.fillWidth: true
                         spacing: 4
                         readonly property var grid: plannerBuilderVm.selectedAlternativePreviewGrid
+                        readonly property real slotHeight: 60
+                        readonly property real slotSpacing: 4
+                        readonly property real slotPitch: slotHeight + slotSpacing
+                        readonly property real totalGridHeight: grid.rows.length > 0
+                                                                ? grid.rows.length * slotHeight + (grid.rows.length - 1) * slotSpacing
+                                                                : 0
 
                         // Cabecera de dias
                         RowLayout {
@@ -1093,7 +1220,7 @@ RowLayout {
                                 horizontalAlignment: Text.AlignHCenter
                             }
                             Repeater {
-                                model: parent.parent.grid.days
+                                model: previewGridCol.grid.days
                                 delegate: Text {
                                     required property var modelData
                                     Layout.fillWidth: true
@@ -1107,92 +1234,108 @@ RowLayout {
                             }
                         }
 
-                        // Filas de 2h
-                        Repeater {
-                            model: parent.grid.rows
-                            delegate: RowLayout {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                spacing: 4
+                        // Grilla proporcional continua por columnas de dia
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: previewGridCol.totalGridHeight
+                            spacing: 4
 
-                                Rectangle {
-                                    Layout.preferredWidth: 88
-                                    Layout.fillHeight: true
-                                    implicitHeight: 54
-                                    radius: 4
-                                    color: Theme.surfaceSecondary
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.slot_label
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 10
-                                        color: Theme.textSecondary
-                                    }
-                                }
+                            Column {
+                                Layout.preferredWidth: 88
+                                Layout.preferredHeight: previewGridCol.totalGridHeight
+                                spacing: previewGridCol.slotSpacing
 
                                 Repeater {
-                                    model: modelData.cells
+                                    model: previewGridCol.grid.rows
                                     delegate: Rectangle {
                                         required property var modelData
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        implicitHeight: Math.max(54, cellCol.implicitHeight + 8)
+                                        width: 88
+                                        height: previewGridCol.slotHeight
                                         radius: 4
-                                        color: Theme.surface
-                                        border.width: 1
-                                        border.color: Theme.border
+                                        color: Theme.surfaceSecondary
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.slot_label
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 10
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                }
+                            }
 
-                                        ColumnLayout {
-                                            id: cellCol
-                                            anchors.fill: parent
-                                            anchors.margins: 4
-                                            spacing: 3
+                            Repeater {
+                                model: previewGridCol.grid.day_columns
+                                delegate: Item {
+                                    id: prevDayCol
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: previewGridCol.totalGridHeight
 
-                                            Repeater {
-                                                model: modelData
-                                                delegate: Rectangle {
-                                                    required property var modelData
-                                                    readonly property bool isCellHighlighted: builderRoot.highlightedSubjectCode === modelData.asignatura_codigo
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: previewGridCol.slotSpacing
+
+                                        Repeater {
+                                            model: previewGridCol.grid.rows.length
+                                            delegate: Rectangle {
+                                                width: prevDayCol.width
+                                                height: previewGridCol.slotHeight
+                                                radius: 4
+                                                color: Theme.surface
+                                                border.width: 1
+                                                border.color: Theme.border
+                                            }
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: prevDayCol.modelData.blocks
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            readonly property bool isCellHighlighted: builderRoot.highlightedSubjectCode === modelData.asignatura_codigo
+                                            x: 3
+                                            width: Math.max(20, prevDayCol.width - 6)
+                                            y: Number(modelData.top_ratio) * previewGridCol.slotPitch + 2
+                                            height: Math.max(36, Number(modelData.span_ratio) * previewGridCol.slotPitch - previewGridCol.slotSpacing - 4)
+                                            z: 2
+                                            radius: 4
+                                            color: isCellHighlighted
+                                                   ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.32)
+                                                   : Theme.surfaceElevated
+                                            border.width: isCellHighlighted ? 2 : 1.5
+                                            border.color: isCellHighlighted ? Theme.primary : modelData.color
+                                            clip: true
+
+                                            Behavior on color { ColorAnimation { duration: Motion.stateTransition } }
+                                            Behavior on border.color { ColorAnimation { duration: Motion.stateTransition } }
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.margins: 4
+                                                spacing: 1
+                                                Text {
+                                                    text: modelData.asignatura_codigo + " · " + modelData.grupo
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.Bold
+                                                    color: Theme.textPrimary
+                                                    elide: Text.ElideRight
                                                     Layout.fillWidth: true
-                                                    implicitHeight: entryCol.implicitHeight + 6
-                                                    radius: 4
-                                                    color: isCellHighlighted
-                                                           ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.32)
-                                                           : Qt.rgba(0.15, 0.39, 0.92, 0.14)
-                                                    border.width: isCellHighlighted ? 2 : 1
-                                                    border.color: isCellHighlighted ? Theme.primary : modelData.color
-
-                                                    Behavior on color { ColorAnimation { duration: Motion.stateTransition } }
-                                                    Behavior on border.color { ColorAnimation { duration: Motion.stateTransition } }
-
-                                                    ColumnLayout {
-                                                        id: entryCol
-                                                        anchors.fill: parent
-                                                        anchors.margins: 3
-                                                        spacing: 1
-                                                        Text {
-                                                            text: modelData.asignatura_codigo + " · " + modelData.grupo
-                                                            font.family: Theme.fontMono
-                                                            font.pixelSize: 10
-                                                            font.weight: Font.Bold
-                                                            color: Theme.textPrimary
-                                                            elide: Text.ElideRight
-                                                            Layout.fillWidth: true
-                                                        }
-                                                        Text {
-                                                            text: modelData.hora_exacta
-                                                            font.family: Theme.fontMono
-                                                            font.pixelSize: 9
-                                                            color: Theme.textSecondary
-                                                        }
-                                                    }
-
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: builderRoot.focusSubjectInSelectedGroups(modelData.asignatura_codigo)
-                                                    }
                                                 }
+                                                Text {
+                                                    text: modelData.hora_exacta
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 9
+                                                    color: Theme.textSecondary
+                                                }
+                                                Item { Layout.fillHeight: true }
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: builderRoot.focusSubjectInSelectedGroups(modelData.asignatura_codigo)
                                             }
                                         }
                                     }

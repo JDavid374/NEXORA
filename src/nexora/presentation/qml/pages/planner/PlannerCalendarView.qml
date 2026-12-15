@@ -69,6 +69,34 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
+                visible: calendarVm.availableSchedules.length > 1
+
+                Text {
+                    text: "Horario mostrado:"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
+                }
+
+                NexoraComboBox {
+                    Layout.preferredWidth: 360
+                    model: calendarVm.availableSchedules
+                    textRole: "label"
+                    currentIndex: calendarVm.selectedPreviewScheduleIndex
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < calendarVm.availableSchedules.length) {
+                            calendarVm.selectScheduleForPreview(calendarVm.availableSchedules[idx].id)
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
 
                 NexoraButton {
                     text: "Hoy"

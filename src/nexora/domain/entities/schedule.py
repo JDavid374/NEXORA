@@ -74,7 +74,8 @@ class SchedulePreferences:
     upc09_exclusive_day: bool = True
     selected_disciplines: dict[str, list[str]] = field(default_factory=dict)
 
-    # --- Plan B adaptativo (re-optimizacion incremental) ---
+    # --- Plan B adaptativo y priorizacion de grupos ---
+    preferred_group_ids: list[int] = field(default_factory=list)
     locked_group_ids: list[int] = field(default_factory=list)
     excluded_group_ids: list[int] = field(default_factory=list)
 
@@ -180,6 +181,16 @@ class ScheduleSolveOutcome:
     ui_detail_message: str
 
 
+@dataclass(frozen=True, slots=True)
+class InfeasibilitySuggestion:
+    """Sugerencia accionable en 1 clic ante infactibilidad o sacrificio de grupo preferido."""
+
+    codigo_accion: str
+    mensaje_problema: str
+    sugerencia_texto: str
+    parametros: dict[str, object] = field(default_factory=dict)
+
+
 @dataclass(slots=True)
 class ScheduleAlternative:
     """Alternativa de horario producida por HiGHS MILP (completa o parcial)."""
@@ -193,6 +204,7 @@ class ScheduleAlternative:
     sacrificios: list[str] = field(default_factory=list)
     resumen_explicable: str = ""
     metricas: dict[str, float | int | bool] = field(default_factory=dict)
+    sugerencias_accion: list[InfeasibilitySuggestion] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -202,6 +214,7 @@ class ScheduleGenerationResult:
     outcome: ScheduleSolveOutcome
     alternativas: list[ScheduleAlternative] = field(default_factory=list)
     diagnostico_conflictos: list[str] = field(default_factory=list)
+    sugerencias_correccion: list[InfeasibilitySuggestion] = field(default_factory=list)
     total_solve_time_ms: float = 0.0
 
 

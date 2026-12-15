@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from collections.abc import Sequence
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
@@ -66,20 +67,49 @@ def _pump_splash(
     app.processEvents()
 
 
+def _set_windows_app_user_model_id() -> None:
+    """Asigna AppUserModelID explicito en Windows para mostrar el icono propio en la barra de tareas."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NEXORA.Desktop.App.1")
+    except Exception:
+        pass
+
+
+def _load_app_icon(branding_dir: Path) -> QIcon:
+    """Carga el icono multi-resolucion (.ico en Windows, con respaldo .png)."""
+    ico_path = branding_dir / "nexora.ico"
+    png_path = branding_dir / "nexora.png"
+    if sys.platform == "win32" and ico_path.exists():
+        icon = QIcon(str(ico_path))
+        if not icon.isNull():
+            return icon
+    if png_path.exists():
+        return QIcon(str(png_path))
+    if ico_path.exists():
+        return QIcon(str(ico_path))
+    return QIcon()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     cli_args, qt_argv = parse_cli_args(argv)
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    _set_windows_app_user_model_id()
     app = QGuiApplication(qt_argv)
+    app.styleHints().setWheelScrollLines(8)
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
     app.setOrganizationName(__app_name__)
 
     paths = resolve_app_paths()
 
-    icon_path = paths.branding_dir / "nexora.png"
-    if icon_path.exists():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    app_icon = _load_app_icon(paths.branding_dir)
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
 
     engine = QQmlApplicationEngine()
 
@@ -91,6 +121,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         comp = QQmlComponent(engine, QUrl.fromLocalFile(str(splash_qml)))
         splash_obj = comp.create()
         if splash_obj is not None:
+            if isinstance(splash_obj, QWindow) and not app_icon.isNull():
+                splash_obj.setIcon(app_icon)
             logo_path = paths.branding_dir / "Logotipo NEXORA.png"
             if logo_path.exists():
                 splash_obj.setProperty("logoUrl", QUrl.fromLocalFile(str(logo_path)).toString())
@@ -152,6 +184,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     root_window = engine.rootObjects()[0]
     if isinstance(root_window, QWindow):
+        if not app_icon.isNull():
+            root_window.setIcon(app_icon)
         was_maximized = bool(
             container.config.window.maximized
             or (root_window.windowState() & Qt.WindowState.WindowMaximized)

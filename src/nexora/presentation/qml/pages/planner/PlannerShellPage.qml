@@ -38,6 +38,10 @@ Item {
             root.activeTab = 0
             root.builderSubView = 2
         }
+        function onViewInCalendarRequested(horarioId) {
+            calendarVm.selectScheduleForPreview(horarioId)
+            root.activeTab = 2
+        }
     }
 
     Connections {
