@@ -120,6 +120,7 @@ class DailyLoadSettingsSnapshot:
     day_start_hhmm: str = "06:00"
     day_end_hhmm: str = "22:00"
     timezone_name: str = "America/Bogota"
+    include_external_sync: bool = True
 
 
 @dataclass(frozen=True, slots=True)

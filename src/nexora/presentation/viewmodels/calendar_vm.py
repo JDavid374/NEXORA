@@ -103,6 +103,7 @@ def build_daily_load_settings_snapshot(config: NexoraConfig) -> DailyLoadSetting
         day_start_hhmm="06:00",
         day_end_hhmm="22:00",
         timezone_name=config.locale.timezone,
+        include_external_sync=True,
     )
 
 
@@ -158,6 +159,7 @@ def _serialize_occurrence(occ: CalendarOccurrence) -> dict[str, Any]:
         "is_rescheduled": occ.is_rescheduled_exception,
         "is_virtual_class": occ.is_virtual_class,
         "is_task_session": occ.tipo_evento == CalendarEventType.SESION_TRABAJO,
+        "is_external_sync": occ.tipo_evento == CalendarEventType.EXTERNO_SYNC,
         "referencia_entidad_id": (
             occ.referencia_entidad_id if occ.referencia_entidad_id is not None else -1
         ),

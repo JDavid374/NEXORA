@@ -262,3 +262,33 @@ class RecommendationPriority(StrEnum):
     MEDIA = "media"
     ALTA = "alta"
     CRITICA = "critica"
+
+
+# --- Fase 6: Modulo Sync (Suscripciones iCalendar HTTPS, exportacion .ics y recordatorios) ---
+
+
+class SyncProvider(StrEnum):
+    GOOGLE_ICAL = "google_ical"
+    OUTLOOK_ICAL = "outlook_ical"
+    APPLE_ICAL = "apple_ical"
+    ICS_URL = "ics_url"
+
+
+class SyncConnectionStatus(StrEnum):
+    ACTIVA = "activa"
+    PAUSADA = "pausada"
+    ERROR = "error"
+
+
+class SyncRunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCESS = "success"
+    NOT_MODIFIED = "not_modified"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class NotificationChannel(StrEnum):
+    GOOGLE_POPUP = "google_popup"
+    DESKTOP = "desktop"
+    AMBOS = "ambos"

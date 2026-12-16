@@ -38,3 +38,53 @@ class SecurityError(NexoraError):
 
     def __init__(self, message: str, *, code: str = "SECURITY_ERROR") -> None:
         super().__init__(message, code=code)
+
+
+class SyncError(NexoraError):
+    """Error controlado del modulo Sync o de comunicacion con Google Calendar."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "SYNC_ERROR",
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.status_code = status_code
+
+
+class SyncAuthRequiredError(SyncError):
+    """Token expirado, invalido o revocado (HTTP 401 / invalid_grant)."""
+
+    def __init__(self, message: str, *, status_code: int | None = 401) -> None:
+        super().__init__(message, code="SYNC_AUTH_REQUIRED", status_code=status_code)
+
+
+class SyncConflictError(SyncError):
+    """Conflicto remoto de identidad o concurrencia (HTTP 409 / 412)."""
+
+    def __init__(self, message: str, *, status_code: int | None = 409) -> None:
+        super().__init__(message, code="SYNC_CONFLICT", status_code=status_code)
+
+
+class SyncNotFoundError(SyncError):
+    """Recurso remoto eliminado o inexistente (HTTP 404 / 410)."""
+
+    def __init__(self, message: str, *, status_code: int | None = 404) -> None:
+        super().__init__(message, code="SYNC_NOT_FOUND", status_code=status_code)
+
+
+class SyncNetworkUncertainError(SyncError):
+    """Timeout o fallo de transporte tras emitir peticion (resultado ambiguo)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="SYNC_NETWORK_UNCERTAIN", status_code=None)
+
+
+class SyncRateLimitError(SyncError):
+    """Limite de cuota o tasa alcanzado (HTTP 429) tras agotar reintentos."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message, code="SYNC_RATE_LIMIT", status_code=429)
+        self.retry_after_seconds = retry_after_seconds

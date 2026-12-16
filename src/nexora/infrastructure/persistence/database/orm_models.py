@@ -973,3 +973,113 @@ class UsoTokensIAORM(Base):
     registrado_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+# --- Fase 6: Modulo Sync (Suscripciones iCalendar HTTPS, auditoria y notificaciones) ---
+
+
+class ConexionExternaORM(Base):
+    """Suscripcion remota a un calendario iCalendar (.ics sobre HTTPS). Sin URL secreta en BD."""
+
+    __tablename__ = "conexiones_externas"
+    __table_args__ = (
+        CheckConstraint(
+            "proveedor IN ('google_ical', 'outlook_ical', 'apple_ical', 'ics_url')",
+            name="ck_conexiones_externas_proveedor_v2",
+        ),
+        CheckConstraint(
+            "estado IN ('activa', 'pausada', 'error')",
+            name="ck_conexiones_externas_estado_v2",
+        ),
+        Index("ix_conexiones_externas_usuario_prov", "usuario_id", "proveedor"),
+        UniqueConstraint("keyring_ref_id", name="uq_conexiones_externas_keyring_ref"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    proveedor: Mapped[str] = mapped_column(String(32), nullable=False, default="google_ical")
+    cuenta_etiqueta: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    keyring_ref_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    url_masked: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    color_hex: Mapped[str] = mapped_column(String(16), nullable=False, default="#0E7490")
+    habilitada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    estado: Mapped[str] = mapped_column(String(24), nullable=False, default="activa")
+    etag_http: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_modified_http: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    registros: Mapped[list[RegistroSincronizacionORM]] = relationship(
+        back_populates="conexion",
+        cascade="all, delete-orphan",
+    )
+
+
+class RegistroSincronizacionORM(Base):
+    """Auditoria historica de cada sincronizacion de suscripcion `.ics`."""
+
+    __tablename__ = "registros_sincronizacion"
+    __table_args__ = (
+        CheckConstraint(
+            "estado IN ('running', 'success', 'not_modified', 'partial', 'failed')",
+            name="ck_registros_sync_estado_v2",
+        ),
+        CheckConstraint("creados >= 0", name="ck_registros_sync_creados"),
+        CheckConstraint("actualizados >= 0", name="ck_registros_sync_actualizados"),
+        CheckConstraint("eliminados >= 0", name="ck_registros_sync_eliminados"),
+        CheckConstraint("rechazados >= 0", name="ck_registros_sync_rechazados"),
+        CheckConstraint("omitidos >= 0", name="ck_registros_sync_omitidos"),
+        Index("ix_registros_sync_conn_inicio", "conexion_id", "iniciado_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conexion_id: Mapped[int] = mapped_column(
+        ForeignKey("conexiones_externas.id", ondelete="CASCADE"), nullable=False
+    )
+    tipo_disparo: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")
+    iniciado_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    finalizado_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    estado: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
+    creados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actualizados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    eliminados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rechazados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    omitidos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detalle_errores_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+
+    conexion: Mapped[ConexionExternaORM] = relationship(back_populates="registros")
+
+
+class ConfiguracionNotificacionORM(Base):
+    """Sobreescritura individual de recordatorios por sesion, actividad, clase o evento."""
+
+    __tablename__ = "configuraciones_notificacion"
+    __table_args__ = (
+        UniqueConstraint("entidad_tipo", "entidad_id", name="uq_config_notif_entidad"),
+        CheckConstraint(
+            "canal IN ('google_popup', 'desktop', 'ambos')",
+            name="ck_config_notif_canal",
+        ),
+        CheckConstraint(
+            "anticipacion_min >= 0 AND anticipacion_min <= 1440",
+            name="ck_config_notif_anticipacion",
+        ),
+        Index("ix_config_notif_entidad", "entidad_tipo", "entidad_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entidad_tipo: Mapped[str] = mapped_column(String(32), nullable=False)
+    entidad_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    habilitada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    anticipacion_min: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    canal: Mapped[str] = mapped_column(String(20), nullable=False, default="ambos")

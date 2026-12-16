@@ -13,7 +13,6 @@ from nexora.domain.enums.domain_enums import (
     GroupZone,
     LocalRamProfile,
     ModuleId,
-    SyncConflictPolicy,
     TaskCategory,
     TaskPriority,
     ThemeMode,
@@ -250,15 +249,32 @@ class NotificationsConfig(_StrictSection):
 
 
 class SyncConfig(_StrictSection):
-    google_calendar_enabled: bool = False
-    auth_mode: str = "byo_client_secret"
-    selected_target_calendar_id: str | None = None
-    read_external_calendar_ids: list[str] = Field(default_factory=list)
+    auto_sync_enabled: bool = True
+    auto_sync_interval_minutes: int = Field(default=30, ge=5, le=1440)
     sync_classes: bool = True
     sync_work_sessions: bool = True
     sync_deadlines: bool = True
-    auto_sync_interval_minutes: int = Field(default=30, ge=5, le=1440)
-    conflict_policy: SyncConflictPolicy = SyncConflictPolicy.ASK_USER
+
+    @model_validator(mode="before")
+    @classmethod
+    def strip_deprecated_oauth_fields(cls, data: object) -> object:
+        """Descarta claves heredadas del enfoque OAuth antiguo sin romper `nexora_config.json`."""
+        if not isinstance(data, dict):
+            return data
+        deprecated = (
+            "google_calendar_enabled",
+            "google_calendar_id",
+            "auth_mode",
+            "selected_target_calendar_id",
+            "read_external_calendar_ids",
+            "conflict_policy",
+        )
+        if any(k in data for k in deprecated):
+            cleaned = dict(data)
+            for k in deprecated:
+                cleaned.pop(k, None)
+            return cleaned
+        return data
 
 
 class IntelligenceConfig(_StrictSection):

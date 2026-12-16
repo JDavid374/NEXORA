@@ -1045,6 +1045,14 @@ Item {
                                                 }
                                             }
 
+                                            NexoraCheckBox {
+                                                visible: (modelData.instrucciones || []).length > 0
+                                                text: "Marcar todas como completadas"
+                                                checked: (modelData.instrucciones || []).length > 0 && (modelData.instrucciones || []).every(function(ins) { return Boolean(ins.completada) })
+                                                enabled: Boolean(tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.is_current)
+                                                onToggled: tasksVm.toggleAllJourneyInstructions(modelData.id, checked)
+                                            }
+
                                             Repeater {
                                                 model: modelData.instrucciones || []
                                                 delegate: RowLayout {

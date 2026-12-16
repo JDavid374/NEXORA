@@ -34,7 +34,7 @@ ScrollView {
                     color: Theme.textPrimary
                 }
                 Text {
-                    text: "Periodo: " + dashboardVm.activePeriodLabel + " · " + dashboardVm.activeScheduleLabel + " · 100% local"
+                    text: "Periodo: " + dashboardVm.activePeriodLabel + " · " + dashboardVm.activeScheduleLabel + " · " + ((typeof syncVm !== "undefined" && syncVm && syncVm.hasActiveSubscriptions) ? ("Sync iCal (" + syncVm.activeSubscriptionCount + ")") : "100% local")
                     font.family: Theme.fontBody
                     font.pixelSize: 13
                     color: Theme.textSecondary
@@ -44,8 +44,8 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "v1.1 · Fase 5 Intelligence"
-                tone: Theme.intelligenceAccent
+                text: "v1.2 · Fase 6 Sync"
+                tone: Theme.syncAccent
             }
 
             NexoraButton {
@@ -93,6 +93,60 @@ ScrollView {
                     text: "Aplicar"
                     variant: "primary"
                     onClicked: intelligenceVm.applyRecommendation(intelligenceVm.featuredRecommendation.id)
+                }
+            }
+        }
+
+        // Estado compacto de Sync (Fase 6 — v1.2)
+        Rectangle {
+            visible: typeof syncVm !== "undefined" && syncVm !== null
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: dashSyncRow.implicitHeight + 16
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.width: 1
+            border.color: (typeof syncVm !== "undefined" && syncVm && syncVm.hasErrorSubscriptions)
+                          ? Theme.error
+                          : Theme.border
+
+            RowLayout {
+                id: dashSyncRow
+                anchors.fill: parent
+                anchors.margins: 8
+                anchors.leftMargin: 14
+                anchors.rightMargin: 12
+                spacing: 10
+
+                NexoraBadge {
+                    text: (typeof syncVm !== "undefined" && syncVm) ? syncVm.dashboardStatusBadge : "Sync"
+                    tone: (typeof syncVm !== "undefined" && syncVm && syncVm.hasErrorSubscriptions)
+                          ? Theme.error
+                          : ((typeof syncVm !== "undefined" && syncVm && syncVm.hasActiveSubscriptions) ? Theme.success : Theme.syncAccent)
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: (typeof syncVm !== "undefined" && syncVm) ? syncVm.dashboardStatusSummary : ""
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textSecondary
+                    elide: Text.ElideRight
+                }
+
+                NexoraButton {
+                    visible: typeof syncVm !== "undefined" && syncVm !== null && (syncVm.hasActiveSubscriptions || syncVm.hasErrorSubscriptions)
+                    text: "Sincronizar"
+                    variant: "secondary"
+                    enabled: typeof syncVm !== "undefined" && syncVm !== null && !syncVm.busy
+                    onClicked: syncVm.syncAllNow()
+                }
+
+                NexoraButton {
+                    text: "Abrir Sync"
+                    variant: "ghost"
+                    onClicked: appRouter.navigate("sync")
                 }
             }
         }

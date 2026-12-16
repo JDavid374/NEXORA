@@ -13,6 +13,10 @@ from nexora.domain.entities.calendar import CapacidadDiaria, EventoCalendario
 from nexora.domain.enums.domain_enums import CalendarEventType
 from nexora.domain.exceptions.errors import DomainValidationError, PersistenceError
 from nexora.domain.services.rrule_expander import validate_rrule
+from nexora.domain.services.sync_idempotency import (
+    build_subscription_external_uid,
+    build_subscription_uid_prefix,
+)
 from nexora.infrastructure.persistence.database.orm_models import (
     CapacidadDiariaORM,
     EventoCalendarioORM,
@@ -161,12 +165,24 @@ class CalendarRepository:
             and ev_row.referencia_entidad_id is not None
         )
 
+    def is_external_sync_event(self, event_id: int) -> bool:
+        """Indica si el evento proviene de lectura externa Sync (solo lectura en v1.2)."""
+        ev_row = self._session.get(EventoCalendarioORM, int(event_id))
+        return bool(
+            ev_row is not None and ev_row.tipo_evento == CalendarEventType.EXTERNO_SYNC.value
+        )
+
     def _assert_not_task_managed_event(self, event_id: int, action_label: str) -> None:
         if self.is_event_linked_to_task_session(int(event_id)):
             raise DomainValidationError(
                 f"Operación denegada: no se puede {action_label} un evento vinculado a una "
                 "sesión de trabajo de Tasks (versión vigente o histórica) desde el calendario. "
                 "Gestiona los cambios mediante «Reorganizar plan» en el módulo Tasks."
+            )
+        if self.is_external_sync_event(int(event_id)):
+            raise DomainValidationError(
+                f"Operación denegada: no se puede {action_label} un evento externo sincronizado "
+                "por enlace iCal (.ics, solo lectura). Edítalo en tu calendario externo y sincroniza."
             )
 
     def update_event(self, event: EventoCalendario) -> EventoCalendario:
@@ -208,6 +224,250 @@ class CalendarRepository:
         self._session.delete(row)
         self._session.flush()
         return True
+
+    def upsert_external_sync_event(self, event: EventoCalendario) -> tuple[EventoCalendario, bool]:
+        """Inserta o actualiza un evento `externo_sync` de solo lectura (uso exclusivo del motor Sync)."""
+        if event.tipo_evento != CalendarEventType.EXTERNO_SYNC:
+            raise DomainValidationError("upsert_external_sync_event solo admite tipo EXTERNO_SYNC.")
+        if not event.external_uid or not event.external_uid.strip():
+            raise DomainValidationError("external_uid es obligatorio para eventos externos Sync.")
+        self._validate_event(event)
+        uid = event.usuario_id if event.usuario_id > 0 else self.get_default_user_id()
+        ext_uid = event.external_uid.strip()[:255]
+        row = self._session.scalar(
+            select(EventoCalendarioORM).where(
+                EventoCalendarioORM.usuario_id == uid,
+                EventoCalendarioORM.external_uid == ext_uid,
+                EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
+            )
+        )
+        created = row is None
+        if row is None:
+            row = EventoCalendarioORM(
+                usuario_id=uid,
+                tipo_evento=CalendarEventType.EXTERNO_SYNC.value,
+                external_uid=ext_uid,
+                titulo=event.titulo.strip()[:220] or "Evento externo",
+                descripcion=event.descripcion.strip(),
+                ubicacion_texto=event.ubicacion_texto.strip()[:200],
+                inicio_utc=_to_utc(event.inicio_utc),
+                fin_utc=_to_utc(event.fin_utc),
+                todo_el_dia=bool(event.todo_el_dia),
+                bloquea_disponibilidad=bool(event.bloquea_disponibilidad),
+                color_hex=event.color_hex or "#475569",
+                exdates_json="[]",
+            )
+            self._session.add(row)
+        else:
+            row.titulo = event.titulo.strip()[:220] or "Evento externo"
+            row.descripcion = event.descripcion.strip()
+            row.ubicacion_texto = event.ubicacion_texto.strip()[:200]
+            row.inicio_utc = _to_utc(event.inicio_utc)
+            row.fin_utc = _to_utc(event.fin_utc)
+            row.todo_el_dia = bool(event.todo_el_dia)
+            row.bloquea_disponibilidad = bool(event.bloquea_disponibilidad)
+            row.color_hex = event.color_hex or row.color_hex or "#475569"
+        self._session.flush()
+        return _orm_to_event(row), created
+
+    def delete_external_sync_events_by_prefix(
+        self,
+        uid_prefix: str,
+        *,
+        keep_external_uids: Sequence[str] | None = None,
+        usuario_id: int | None = None,
+    ) -> int:
+        """Elimina exclusivamente eventos `externo_sync` cuyo external_uid inicia con `uid_prefix`."""
+        clean_prefix = uid_prefix.strip()
+        if not clean_prefix:
+            return 0
+        uid = usuario_id if usuario_id is not None else self.get_default_user_id()
+        stmt = delete(EventoCalendarioORM).where(
+            EventoCalendarioORM.usuario_id == uid,
+            EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
+            EventoCalendarioORM.external_uid.like(f"{clean_prefix}%"),
+        )
+        if keep_external_uids:
+            stmt = stmt.where(EventoCalendarioORM.external_uid.not_in(list(keep_external_uids)))
+        res = self._session.execute(stmt)
+        self._session.flush()
+        return int(getattr(res, "rowcount", 0) or 0)
+
+    def list_external_sync_events(
+        self,
+        *,
+        subscription_id: int | None = None,
+        usuario_id: int | None = None,
+    ) -> list[EventoCalendario]:
+        uid = usuario_id if usuario_id is not None else self.get_default_user_id()
+        stmt = select(EventoCalendarioORM).where(
+            EventoCalendarioORM.usuario_id == uid,
+            EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
+        )
+        if subscription_id is not None:
+            stmt = stmt.where(EventoCalendarioORM.referencia_entidad_id == int(subscription_id))
+        rows = self._session.scalars(
+            stmt.order_by(EventoCalendarioORM.inicio_utc.asc(), EventoCalendarioORM.id.asc())
+        ).all()
+        return [_orm_to_event(r) for r in rows]
+
+    def upsert_subscription_events(
+        self,
+        subscription_id: int,
+        events: Sequence[EventoCalendario],
+        *,
+        color_hex: str = "#0E7490",
+        usuario_id: int | None = None,
+    ) -> tuple[int, int, int]:
+        """Sincroniza de forma idempotente eventos parseados de una suscripcion ICS HTTPS.
+
+        Soporta maestros, excepciones `RECURRENCE-ID`, `EXDATE`, `STATUS:CANCELLED` y limpieza
+        de eventos que desaparecieron del feed remoto, sin tocar jamas eventos locales.
+        """
+        uid = usuario_id if usuario_id is not None else self.get_default_user_id()
+        sub_id = int(subscription_id)
+        prefix = build_subscription_uid_prefix(sub_id)
+        created = 0
+        updated = 0
+        keep_uids: list[str] = []
+
+        ordered = sorted(events, key=lambda e: (e.parent_external_uid is not None,))
+        master_id_by_uid: dict[str, int] = {}
+
+        for ev in ordered:
+            raw_ext = (ev.external_uid or "").strip()
+            if not raw_ext:
+                continue
+            scoped_uid = build_subscription_external_uid(sub_id, raw_ext)
+            scoped_parent_uid = (
+                build_subscription_external_uid(sub_id, ev.parent_external_uid)
+                if ev.parent_external_uid
+                else None
+            )
+
+            existing = self._session.scalar(
+                select(EventoCalendarioORM).where(
+                    EventoCalendarioORM.usuario_id == uid,
+                    EventoCalendarioORM.external_uid == scoped_uid,
+                    EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
+                )
+            )
+
+            if ev.is_cancelled:
+                if scoped_parent_uid is not None and ev.recurrence_instance_date is not None:
+                    parent_id = master_id_by_uid.get(scoped_parent_uid)
+                    parent_row = (
+                        self._session.get(EventoCalendarioORM, parent_id)
+                        if parent_id is not None
+                        else self._session.scalar(
+                            select(EventoCalendarioORM).where(
+                                EventoCalendarioORM.usuario_id == uid,
+                                EventoCalendarioORM.external_uid == scoped_parent_uid,
+                            )
+                        )
+                    )
+                    if parent_row is not None:
+                        cur_ex = set(_parse_exdates(parent_row.exdates_json))
+                        if ev.recurrence_instance_date not in cur_ex:
+                            cur_ex.add(ev.recurrence_instance_date)
+                            parent_row.exdates_json = _serialize_exdates(sorted(cur_ex))
+                            updated += 1
+                if existing is not None:
+                    self._session.delete(existing)
+                continue
+
+            self._validate_event(ev)
+            parent_row_id: int | None = None
+            if scoped_parent_uid is not None:
+                parent_row_id = master_id_by_uid.get(scoped_parent_uid)
+                if parent_row_id is None:
+                    p_row = self._session.scalar(
+                        select(EventoCalendarioORM).where(
+                            EventoCalendarioORM.usuario_id == uid,
+                            EventoCalendarioORM.external_uid == scoped_parent_uid,
+                        )
+                    )
+                    if p_row is not None:
+                        parent_row_id = int(p_row.id)
+                if parent_row_id is not None and ev.recurrence_instance_date is not None:
+                    p_obj = self._session.get(EventoCalendarioORM, parent_row_id)
+                    if p_obj is not None:
+                        cur_ex = set(_parse_exdates(p_obj.exdates_json))
+                        cur_ex.add(ev.recurrence_instance_date)
+                        p_obj.exdates_json = _serialize_exdates(sorted(cur_ex))
+
+            keep_uids.append(scoped_uid)
+            new_title = ev.titulo.strip()[:220] or "Evento externo"
+            new_desc = ev.descripcion.strip()
+            new_loc = ev.ubicacion_texto.strip()[:200]
+            new_s = _to_utc(ev.inicio_utc)
+            new_e = _to_utc(ev.fin_utc)
+            new_rrule = ev.recurrencia_rrule.strip() if ev.recurrencia_rrule else None
+            new_ex_json = _serialize_exdates(ev.exdates)
+            eff_color = color_hex.strip() or "#0E7490"
+
+            if existing is None:
+                row = EventoCalendarioORM(
+                    usuario_id=uid,
+                    tipo_evento=CalendarEventType.EXTERNO_SYNC.value,
+                    external_uid=scoped_uid,
+                    titulo=new_title,
+                    descripcion=new_desc,
+                    ubicacion_texto=new_loc,
+                    inicio_utc=new_s,
+                    fin_utc=new_e,
+                    todo_el_dia=bool(ev.todo_el_dia),
+                    bloquea_disponibilidad=bool(ev.bloquea_disponibilidad),
+                    referencia_entidad_id=sub_id,
+                    recurrencia_rrule=new_rrule,
+                    exdates_json=new_ex_json,
+                    recurrencia_padre_id=parent_row_id,
+                    recurrence_instance_date=ev.recurrence_instance_date,
+                    color_hex=eff_color,
+                )
+                self._session.add(row)
+                self._session.flush()
+                created += 1
+                if scoped_parent_uid is None:
+                    master_id_by_uid[scoped_uid] = int(row.id)
+            else:
+                changed = (
+                    existing.titulo != new_title
+                    or existing.descripcion != new_desc
+                    or existing.ubicacion_texto != new_loc
+                    or _to_utc(existing.inicio_utc) != new_s
+                    or _to_utc(existing.fin_utc) != new_e
+                    or bool(existing.todo_el_dia) != bool(ev.todo_el_dia)
+                    or bool(existing.bloquea_disponibilidad) != bool(ev.bloquea_disponibilidad)
+                    or existing.recurrencia_rrule != new_rrule
+                    or existing.color_hex != eff_color
+                    or existing.recurrencia_padre_id != parent_row_id
+                )
+                if changed:
+                    existing.titulo = new_title
+                    existing.descripcion = new_desc
+                    existing.ubicacion_texto = new_loc
+                    existing.inicio_utc = new_s
+                    existing.fin_utc = new_e
+                    existing.todo_el_dia = bool(ev.todo_el_dia)
+                    existing.bloquea_disponibilidad = bool(ev.bloquea_disponibilidad)
+                    existing.referencia_entidad_id = sub_id
+                    existing.recurrencia_rrule = new_rrule
+                    existing.exdates_json = new_ex_json
+                    existing.recurrencia_padre_id = parent_row_id
+                    existing.recurrence_instance_date = ev.recurrence_instance_date
+                    existing.color_hex = eff_color
+                    updated += 1
+                if scoped_parent_uid is None:
+                    master_id_by_uid[scoped_uid] = int(existing.id)
+
+        deleted = self.delete_external_sync_events_by_prefix(
+            prefix,
+            keep_external_uids=keep_uids or None,
+            usuario_id=uid,
+        )
+        self._session.flush()
+        return created, updated, deleted
 
     def list_events(
         self,

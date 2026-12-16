@@ -10,6 +10,7 @@ from nexora.application.ports.repositories import (
     CalendarRepositoryPort,
     IntelligenceRepositoryPort,
     ScheduleRepositoryPort,
+    SyncRepositoryPort,
     TasksRepositoryPort,
 )
 
@@ -31,6 +32,9 @@ class UnitOfWorkPort(Protocol):
 
     @property
     def intelligence_repo(self) -> IntelligenceRepositoryPort: ...
+
+    @property
+    def sync_repo(self) -> SyncRepositoryPort: ...
 
     def __enter__(self) -> Self: ...
 

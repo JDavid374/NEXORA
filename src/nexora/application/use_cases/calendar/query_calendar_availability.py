@@ -42,6 +42,7 @@ def build_availability_engine(settings: DailyLoadSettingsSnapshot) -> Availabili
         day_start_min=hhmm_to_minutes(settings.day_start_hhmm),
         day_end_min=hhmm_to_minutes(settings.day_end_hhmm),
         timezone_name=settings.timezone_name,
+        include_external_sync=bool(settings.include_external_sync),
     )
 
 

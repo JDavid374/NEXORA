@@ -18,6 +18,12 @@ from nexora.domain.entities.schedule import (
     Horario,
     VersionHorario,
 )
+from nexora.domain.entities.sync import (
+    ConfiguracionNotificacion,
+    RegistroSincronizacion,
+    SuscripcionCalendario,
+    SyncOverviewSummary,
+)
 from nexora.domain.entities.tasks import (
     Actividad,
     AdjuntoActividad,
@@ -37,6 +43,8 @@ from nexora.domain.enums.domain_enums import (
     ScheduleStatus,
     SolverTerminationStatus,
     StateChangeOrigin,
+    SyncConnectionStatus,
+    SyncProvider,
     TaskStatus,
     ValidationStatus,
     WorkSessionStatus,
@@ -204,7 +212,35 @@ class CalendarRepositoryPort(Protocol):
 
     def is_event_linked_to_task_session(self, event_id: int) -> bool: ...
 
+    def is_external_sync_event(self, event_id: int) -> bool: ...
+
     def delete_event(self, event_id: int) -> bool: ...
+
+    def upsert_external_sync_event(self, event: EventoCalendario) -> tuple[EventoCalendario, bool]: ...
+
+    def upsert_subscription_events(
+        self,
+        subscription_id: int,
+        events: Sequence[EventoCalendario],
+        *,
+        color_hex: str = "#0E7490",
+        usuario_id: int | None = None,
+    ) -> tuple[int, int, int]: ...
+
+    def list_external_sync_events(
+        self,
+        *,
+        subscription_id: int | None = None,
+        usuario_id: int | None = None,
+    ) -> list[EventoCalendario]: ...
+
+    def delete_external_sync_events_by_prefix(
+        self,
+        uid_prefix: str,
+        *,
+        keep_external_uids: Sequence[str] | None = None,
+        usuario_id: int | None = None,
+    ) -> int: ...
 
     def list_events(
         self,
@@ -410,3 +446,60 @@ class IntelligenceRepositoryPort(Protocol):
     ) -> int: ...
 
     def get_monthly_token_usage(self, anio_mes: str) -> tuple[int, int]: ...
+
+
+class SyncRepositoryPort(Protocol):
+    """Contrato de persistencia para suscripciones ICS HTTPS, historial de sincronizacion y recordatorios."""
+
+    def get_default_user_id(self) -> int: ...
+
+    def list_subscriptions(
+        self,
+        *,
+        proveedor: SyncProvider | None = None,
+        usuario_id: int | None = None,
+    ) -> list[SuscripcionCalendario]: ...
+
+    def get_subscription(self, subscription_id: int) -> SuscripcionCalendario | None: ...
+
+    def create_subscription(self, sub: SuscripcionCalendario) -> SuscripcionCalendario: ...
+
+    def update_subscription(self, sub: SuscripcionCalendario) -> SuscripcionCalendario: ...
+
+    def delete_subscription(self, subscription_id: int) -> bool: ...
+
+    def set_subscription_status(
+        self,
+        subscription_id: int,
+        estado: SyncConnectionStatus,
+        *,
+        last_error: str | None = None,
+    ) -> SuscripcionCalendario: ...
+
+    def summarize_overview(self, *, usuario_id: int | None = None) -> SyncOverviewSummary: ...
+
+    def create_sync_run(self, run: RegistroSincronizacion) -> RegistroSincronizacion: ...
+
+    def update_sync_run(self, run: RegistroSincronizacion) -> RegistroSincronizacion: ...
+
+    def list_sync_runs(
+        self,
+        *,
+        conexion_id: int | None = None,
+        limit: int = 40,
+    ) -> list[RegistroSincronizacion]: ...
+
+    def list_notification_prefs(self) -> list[ConfiguracionNotificacion]: ...
+
+    def get_notification_pref(
+        self,
+        entidad_tipo: str,
+        entidad_id: int,
+    ) -> ConfiguracionNotificacion | None: ...
+
+    def upsert_notification_pref(
+        self,
+        pref: ConfiguracionNotificacion,
+    ) -> ConfiguracionNotificacion: ...
+
+    def delete_notification_pref(self, pref_id: int) -> bool: ...

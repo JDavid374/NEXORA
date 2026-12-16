@@ -17,7 +17,7 @@ En lugar de operar como utilidades aisladas, NEXORA se concibe como una **plataf
 
 1. **Planner:** Importación estructural de ofertas académicas PDF generadas por **Academusoft 4.0**, inferencia histórica multifactorial de docentes y atributos faltantes (como deportes de `UPC08` y aulas/disciplinas en Bellas Artes de `UPC09`), generación óptima de horarios mediante programación lineal entera mixta por restricciones (**HiGHS MILP / `highspy`**), edición versionada, vista semanal/diaria y calendario unificado con control de disponibilidad.
 2. **Tasks:** Gestión de actividades académicas y personales inspirada en la metodología funcional de **SIGA**, con planes de desarrollo versionados por etapas, jornadas e instrucciones específicas, márgenes de seguridad configurables, replanificación determinista preservando avances completados y exportación corporativa a PDF (**ReportLab**).
-3. **Sync:** Coordinación interna por eventos de dominio e integración prioritaria con **Google Calendar** mediante OAuth 2.0 Desktop (PKCE + loopback local), prevención estricta de duplicados por identificadores externos persistentes, recordatorios configurables (5 min por defecto), manejo explícito de conflictos y soporte complementario de archivos ICS.
+3. **Sync:** Coordinación interna por eventos de dominio, **suscripciones remotas iCalendar por URL HTTPS (`.ics` / `webcal://`)** compatibles con Google Calendar, Outlook y Apple iCloud sin OAuth ni verificación de terceros (integrando eventos externos de solo lectura en el `AvailabilityEngine`), exportación inteligente `.ics` RFC 5545 con `VTIMEZONE` y alarmas `VALARM` (5 min por defecto) + apertura directa en el calendario del sistema, e importación offline de archivos `.ics`.
 4. **Intelligence:** Centro de análisis de productividad, recomendaciones proactivas, simulador de escenarios (*what-if*) sin mutar el estado vivo y asistencia inteligente desacoplada por proveedor (**OpenAI-compatible** —incluyendo modelos locales gratuitos vía Ollama/LM Studio— y **Google Gemini**), con **separación rigurosa entre lógica determinista e IA** y operación completa en modo offline sin IA.
 5. **NEXORA AssisGo (asistente transversal):** Interfaz conversacional integrada principalmente con Intelligence y conectada al resto de módulos mediante herramientas tipadas sobre los casos de uso de la capa `Application`. Las lecturas son inmediatas y **toda operación de escritura exige confirmación explícita del usuario** en tarjeta interactiva antes/después.
 
@@ -31,7 +31,7 @@ En lugar de operar como utilidades aisladas, NEXORA se concibe como una **plataf
 | **Generación PDF (Tasks)** | **ReportLab Platypus** (`reportlab==5.1.3`, BSD) | Cero dependencias nativas GTK/Cairo en Windows, control milimétrico de encabezados, pies, paginación y fuentes corporativas embebidas. |
 | **Proveedores y Arquitectura de IA** | `AIProviderPort` unificado OpenAI-compatible con **3 modos mutuamente excluyentes**: (1) Determinista offline, (2) **Sidecar Local 1-Clic** (`llama-server.exe` + Qwen 2.5 GGUF en `127.0.0.1` con perfiles de RAM `auto`/`eco`/`standard` y auto-apagado), (3) **Nube estilo Make.com** (Google Gemini `/v1beta/openai`, OpenAI, Groq, OpenRouter y Personalizado) | Cero fricción técnica para usuarios no expertos, consumo acotado (< 1.35 GB pico y 0 MB en reposo en local), compatibilidad 100% con Python 3.15.2 Windows x64, verificación de credenciales con 0 tokens y cero filtración de API Keys (`keyring` DPAPI). |
 | **Grupos especiales y re-importación (Planner)** | Persistir todos los grupos con clasificación de sede/tipo; excluir Regionales/Administrativos por defecto en el solver; re-importación incremental | Basado en la auditoría de los 4 PDF reales de la UPC: preserva correcciones manuales cuando se re-importe la versión definitiva de `2027-1`. |
-| **Autenticación Google Calendar** | **OAuth 2.0 Desktop PKCE + loopback `127.0.0.1`** (cliente público; configuración cliente en `client_secret.json` o Client ID distribuible futuro; tokens exclusivamente en `keyring`) | Desbloquea uso personal/académico inmediato sin bloqueo por verificación pública de Google, centrando la seguridad en PKCE, `state`, scopes mínimos y protección de tokens en `keyring`. |
+| **Integración de calendarios externos (Sync)** | **Suscripciones remotas iCalendar por URL HTTPS (`.ics` / `webcal://`) + Exportación `.ics` RFC 5545** (sin OAuth ni Google Cloud Console; enlaces secretos guardados exclusivamente en `keyring`) | Elimina por completo la fricción técnica (`client_secret.json`), los límites de 100 usuarios/expiración de 7 días y el proceso de verificación OAuth de Google; funciona por igual con Google Calendar, Outlook y Apple iCloud mediante una guía paso a paso integrada. |
 | **Seguridad operativa AssisGo** | Lecturas inmediatas + **confirmación explícita en tarjeta preview** para toda escritura | Impide mutaciones accidentales en horarios, planes o Google Calendar y garantiza paso obligatorio por servicios de aplicación. |
 
 ---
@@ -62,10 +62,10 @@ En lugar de operar como utilidades aisladas, NEXORA se concibe como una **plataf
 | **RF-18** | Intelligence | Analizar actividades y generar propuestas de etapas, instrucciones, complejidad y jornadas vía IA desacoplada o plantillas deterministas; asignar horarios siempre mediante el motor determinista. | Alta | **Post-MVP v1.1** |
 | **RF-19** | Intelligence | Generar recomendaciones proactivas (entregas próximas, sobrecarga, huecos útiles, actividades sin plan, conflictos, jornadas atrasadas) y analítica de productividad. | Alta | **Post-MVP v1.1** |
 | **RF-20** | Intelligence | Simulador de escenarios (*what-if*) para probar cambios de grupos, fechas o sesiones en un entorno aislado antes de aprobar y aplicar. | Media | **Post-MVP v1.1** |
-| **RF-21** | Sync | Conectar Google Calendar vía OAuth 2.0 PKCE (cliente público), sincronizar unidireccionalmente eventos administrados por NEXORA con estrategia idempotente (`event.id` determinista + `(conexion_id, external_calendar_id, external_event_id)` + `extendedProperties`), consultar calendarios externos para disponibilidad/conflictos y gestionar recordatorios (5 min default). | Alta | **Post-MVP v1.2** |
-| **RF-22** | Sync | Administrar secciones de Conexiones, Sincronización, Resolución de Conflictos e Historial, y centralizar la exportación/importación avanzada de archivos `.ics`. | Media | **Post-MVP v1.2** |
+| **RF-21** | Sync | Suscribir calendarios externos vía **URL secreta iCal (`.ics` / `webcal://` sobre HTTPS)** de Google Calendar, Outlook, Apple iCloud o cualquier proveedor RFC 5545 (guardando el enlace completo exclusivamente en `keyring`), leer sus eventos de forma idempotente con caché `ETag`/`Last-Modified` (`304 Not Modified`), integrarlos como bloques ocupados de solo lectura en `AvailabilityEngine` y gestionar recordatorios `VALARM` (5 min default). | Alta | **Post-MVP v1.2** |
+| **RF-22** | Sync | Administrar secciones de **Conexiones** (con guía paso a paso visual por proveedor), **Sincronización e ICS** (exportación `.ics` con `VTIMEZONE`/`VALARM`, apertura directa en el calendario del sistema e importación offline), **Eventos Externos** e **Historial** auditable. | Media | **Post-MVP v1.2** |
 | **RF-23** | AssisGo | Panel/drawer conversacional transversal capaz de consultar módulos, preparar planes/reorganizaciones y ejecutar mutaciones únicamente tras confirmación explícita del usuario en tarjeta de previsualización protegida contra cambios concurrentes (*anti-stale*). | Alta | **Post-MVP v1.3** |
-| **RF-24** | Sync (Evolución) | Sincronización bidireccional completa con Google Calendar y soporte para proveedores adicionales (Outlook/CalDAV). | Baja | **Evolución v2.0** |
+| **RF-24** | Sync (Evolución) | Sincronización bidireccional nativa vía CalDAV (iCloud/Nextcloud) y/o canal propio de notificaciones móviles (p. ej. Telegram/Webhooks) sin depender de verificación OAuth de terceros. | Baja | **Evolución v2.0** |
 
 ### 4.2.2. Requisitos no funcionales (RNF)
 
@@ -90,7 +90,7 @@ En lugar de operar como utilidades aisladas, NEXORA se concibe como una **plataf
 5. **No saturación automática:** El planificador de sesiones nunca ocupará el 100% de los espacios libres; debe respetar descansos mínimos, topes diarios y reserva de margen personal.
 6. **No invención de desplazamientos:** Para la preferencia fuerte de agrupar `UPC08` y `UPC09` (y traslados entre Campus, Bellas Artes y Parque La Vallenata), el motor utiliza únicamente márgenes de transición configurados explícitamente por el usuario; nunca inventa tiempos de desplazamiento.
 7. **Sin acceso directo a BD ni mutaciones obsoletas desde AssisGo:** Toda acción del asistente pasa por casos de uso de `Application`, validaciones de dominio y confirmación explícita en operaciones de escritura, verificando antes de ejecutar que el estado subyacente no haya cambiado desde la generación de la previsualización.
-8. **Idempotencia reforzada de Sync:** Las operaciones repetidas o reintentadas de sincronización deben mitigar activamente la creación de duplicados en Google Calendar mediante `event.id` determinista compatible con la API, identidad local `(conexion_id, external_calendar_id, external_event_id)`, `extendedProperties.private.nexora_uid`, `etag` y reconciliación explícita ante conflictos HTTP `409` o respuestas de red ambiguas.
+8. **Idempotencia y privacidad Zero-Leak de Sync (iCalendar HTTPS):** Las suscripciones remotas `.ics` jamás guardan la URL secreta en SQLite ni en `nexora_config.json` ni en logs (solo `keyring_ref_id` + versión enmascarada); la sincronización repetida es 100% idempotente por `external_uid` con prefijo por suscripción (`icsurl:{conexion_id}:...`), aprovecha `ETag`/`Last-Modified` (`304 Not Modified`), protege los eventos externos como solo lectura y nunca altera ni elimina clases, tareas o sesiones locales del estudiante.
 
 ### 4.2.4. Restricciones, dependencias, supuestos y aspectos pendientes
 
@@ -1077,72 +1077,34 @@ La replanificación ordinaria opera **100% sin IA** (y opcionalmente enriquece e
 
 ## 4.11. Plan de implementación de Sync
 
-El módulo **Sync** coordina primero la coherencia interna entre módulos y luego la sincronización externa con **Google Calendar** (prioridad 1) y archivos **ICS**.
+El módulo **Sync** coordina la coherencia interna entre módulos y ofrece integración universal con **Google Calendar, Outlook, Apple iCloud y cualquier calendario RFC 5545** mediante **suscripciones por enlace iCal (`.ics` sobre HTTPS)** y **exportación/importación inteligente `.ics`**, eliminando por completo la necesidad de consolas de desarrollador, archivos `client_secret.json` o verificación OAuth de terceros.
 
 ### 4.11.1. Sincronización interna
 
-Mediante el `EventBus` de `Application`, las mutaciones relevantes emiten eventos tipados (`ScheduleActivatedEvent`, `PlanSessionsCreatedEvent`, `PlanReorganizedEvent`, `WorkSessionMovedEvent`, `ActivityCompletedEvent`):
-- Mantiene sincronizadas las `SesionTrabajo` de Tasks con `EventoCalendario` en Planner.
-- Marca los `EventoExterno` afectados como `pending_push` (creación, actualización o cancelación) para el ciclo de sincronización con Google Calendar, preservando trazabilidad incluso cuando el usuario trabaja sin conexión (*offline-first queue*).
+Mediante el `EventBus` de `Application`, las mutaciones relevantes de Planner, Tasks y Calendario mantienen actualizadas en tiempo real las vistas, la disponibilidad en `AvailabilityEngine`, el Dashboard y los recordatorios locales en segundo plano (`LocalReminderScheduler`).
 
-### 4.11.2. Integración con Google Calendar (OAuth 2.0 cliente público PKCE + idempotencia reforzada)
+### 4.11.2. Suscripciones remotas iCalendar por URL HTTPS (sin OAuth)
 
-- **Flujo de autenticación seguro (`oauth_flow.py` — cliente público RFC 8252):**
-  - Implementa **OAuth 2.0 Desktop con PKCE (`S256`)**, parámetro `state` anti-CSRF y servidor loopback efímero en `http://127.0.0.1:<puerto_aleatorio>` abriendo el navegador del sistema.
-  - **Naturaleza de cliente público:** De acuerdo con RFC 8252 y la documentación de Google para aplicaciones nativas/de escritorio, **una aplicación de escritorio no puede mantener confidencial un `client_secret`**. Por tanto, `client_secret.json` se trata explícitamente como **configuración pública del cliente OAuth** (almacenada en la carpeta de configuración local del usuario), y la seguridad real descansa en **PKCE, validación estricta de `state`, scopes mínimos, almacenamiento exclusivo de `access_token`/`refresh_token` en `keyring` del SO y revocación explícita al desconectar**.
-  - **Doble modo de configuración del cliente OAuth:**
-    1. *Modo Personal/Desarrollo (inmediato):* el usuario importa su archivo `client_secret.json` descargado desde su propio proyecto de Google Cloud Console como configuración pública del cliente; los tokens obtenidos tras autorizar se guardan exclusivamente en `keyring`.
-    2. *Modo Distribuido (futuro):* preparado para usar la configuración pública del Desktop Client ID de NEXORA tras verificación de Google.
-  - **Scope mínimo necesario:** `https://www.googleapis.com/auth/calendar` (o combinación `calendar.events` + `calendar.calendarlist.readonly` si se usa un calendario dedicado «NEXORA» creado por la app).
-  - **Desconexión limpia:** Revoca el token en el endpoint de revocación de Google, elimina los tokens de `keyring` y ofrece conservar o eliminar los eventos gestionados por NEXORA.
-- **Estrategia de sincronización progresiva:**
-  - **Fase 6 (v1.2):** **Sincronización unidireccional de escritura** (NEXORA → Google Calendar) para clases, sesiones de trabajo y entregas administradas por NEXORA (preferiblemente en un calendario secundario dedicado «NEXORA» o el calendario elegido por el usuario) **+ lectura de calendarios externos** (Google Calendar → NEXORA como bloques ocupados de solo lectura para alimentar el `AvailabilityEngine` y detectar cruces).
-  - **Evolución v2.0:** Sincronización bidireccional completa usando `syncToken` incremental de Google Calendar API v3.
-- **Idempotencia reforzada y mitigación de duplicados (multi-calendario + `event.id` determinista):**
-  - **Identidad local inequívoca:** Cada registro en `EventoExterno` impone unicidad compuesta por **`(conexion_id, external_calendar_id, external_event_id)`** (permitiendo administrar múltiples calendarios en una misma cuenta sin colisiones), junto a `nexora_uid` (`<entidad_tipo>:<entidad_id>`), `etag`, `payload_hash` y `sync_status`.
-  - **Generación determinista de `event.id` (RFC 2938 `base32hex`):** Al crear un evento nuevo administrado por NEXORA, se genera un identificador determinista que cumple las reglas oficiales de Google Calendar API (solo minúsculas `a-v` y dígitos `0-9`, longitud 5–1024 caracteres, sin guiones):
-    - `deterministic_id = "ne0" + sha256(f"{conexion_id}:{external_calendar_id}:{nexora_uid}").hexdigest()[:32]` (35 caracteres estrictamente en `[a-v0-9]`, pues `'n'`, `'e'`, `'0'` y hex `[0-9a-f]` pertenecen íntegramente a `[a-v0-9]`, garantizando unicidad por calendario y colisión criptográficamente despreciable).
-  - **Protocolo de creación idempotente y recuperación ante red ambigua:**
-    1. Antes de enviar la petición HTTP, se persiste localmente `EventoExterno(external_event_id=deterministic_id, sync_status="in_flight_create")` en SQLite.
-    2. Se invoca `events.insert` enviando `id = deterministic_id` y `extendedProperties.private = {"nexora_uid": nexora_uid, "nexora_managed": "true"}`.
-    3. **Si la red falla o expira el timeout tras el envío (resultado ambiguo):** se marca `sync_status = "uncertain_network"` y se registra el incidente en `RegistroSincronizacion` (sin asumir que el evento no se creó).
-    4. **Reconciliación en el siguiente intento o ante HTTP `409 Conflict` (`duplicate`):** NEXORA ejecuta `events.get(calendarId=external_calendar_id, eventId=deterministic_id)`:
-       - Si el evento existe activo (`status != "cancelled"`): recupera su `etag`, evita crear un duplicado y solo envía `events.patch` si `payload_hash` difiere del contenido remoto.
-       - Si el evento remoto existe en estado `cancelled` (Google Calendar reserva IDs eliminados): verifica por `privateExtendedProperty=nexora_uid=...` dentro de `external_calendar_id`; si confirma borrado remoto, marca conflicto `deleted_remotely` o —tras aprobación de recreación— genera un nuevo sufijo determinista incremental (`generation_seq`) registrado localmente.
-    5. En actualizaciones ordinarias, `payload_hash` omite escrituras sin cambios y `etag` detecta modificaciones externas concurrentes antes de sobrescribir.
-  - Esta estrategia de defensa en profundidad (`event.id` determinista + `extendedProperties.private.nexora_uid` + `etag` + `payload_hash` + registro de operaciones ambiguas) minimiza el riesgo de duplicados ante reintentos y caídas de red, manteniendo manejo explícito cuando la API externa se comporte de manera imprevista.
-- **Notificaciones y recordatorios:**
-  - Anticipación predeterminada: **5 minutos** (`reminders.overrides = [{"method": "popup", "minutes": 5}]` en Google Calendar), permitiendo notificaciones inmediatas en el teléfono móvil del estudiante vía la app de Google Calendar.
-  - Configurables de forma global (`nexora_config.json`) e individual por sesión/entrega (`ConfiguracionNotificacion`), complementadas por avisos de escritorio cuando NEXORA está abierta.
+- **Experiencia apta para cualquier usuario (guía paso a paso integrada):**
+  - En **Sync → Conexiones**, el usuario elige su proveedor (**Google Calendar**, **Outlook / Microsoft 365**, **Apple iCloud** u **Otro enlace `.ics`**) y sigue una guía paso a paso visual con los nombres exactos de los menús para copiar su **«Dirección secreta en formato iCal»** (o enlace público `.ics` / `webcal://`), pegarla una sola vez, asignar nombre/color y conectar en 1 clic.
+  - No requiere crear proyectos en Google Cloud Console, no caduca cada 7 días y no tiene límite de usuarios.
+- **Seguridad Zero-Leak y transporte endurecido (`ics_feed_fetcher.py`):**
+  - La URL secreta iCal actúa como *capability token* de solo lectura; por tanto, **se almacena exclusivamente en `keyring` del SO (DPAPI)** (o en memoria efímera bajo `--dev-ephemeral` vía `HybridEphemeralCredentialStore`). SQLite (`conexiones_externas`) solo conserva `keyring_ref_id`, proveedor, etiqueta, color y `url_masked` (p. ej. `https://calendar.google.com/calendar/ical/••••/basic.ics`).
+  - Normalización automática de `webcal://` → `https://`, rechazo estricto de esquemas inseguros (`http://`, `file://`, `ftp://`), validación de host válido, redirecciones limitadas solo a HTTPS, tope de tamaño (15 MB), timeout controlado (20 s), reintentos con *exponential backoff* + *jitter* ante `429`/`5xx` y redacción de tokens iCal en `logger_config.py`.
+  - Caché condicional HTTP mediante `If-None-Match` (`ETag`) e `If-Modified-Since` (`Last-Modified`) para responder rápido con `304 Not Modified` sin reprocesar cuando el calendario remoto no cambió.
+- **Sincronización idempotente e integración con `AvailabilityEngine`:**
+  - Los bytes descargados se parsean reutilizando `ICalendarOfflineParser.parse_ics_bytes_detailed()` (con soporte validado de `RRULE`, `EXDATE`, `RECURRENCE-ID`, `STATUS:CANCELLED` y rechazo explícito de eventos malformados).
+  - Cada evento activo se guarda como `EventoCalendario(tipo_evento=EXTERNO_SYNC, external_uid="icsurl:{conexion_id}:{uid}")` con `bloquea_disponibilidad` según `TRANSP` (`OPAQUE` vs `TRANSPARENT`), alimentando automáticamente el Nivel 2 del `AvailabilityEngine` y del `LoadBalancer` de Tasks.
+  - Los eventos `EXTERNO_SYNC` están protegidos como **solo lectura** tanto en QML (`PlannerCalendarView.qml`) como en `ManageCalendarEventsUseCase` y `CalendarRepository`.
+  - Los eventos eliminados o cancelados en el feed remoto se limpian automáticamente en el siguiente ciclo sin tocar jamás clases, sesiones de Tasks ni eventos personales locales.
 
-#### Registro oficial verificado de endpoints de Sync (Fase 6 — sin IA)
+### 4.11.3. Exportación `.ics` inteligente, recordatorios y centro iCalendar
 
-| Servicio | Operación | Método y Endpoint Oficial | Autenticación / Notas Técnicas |
-|---|---|---|---|
-| **Google OAuth 2.0 (RFC 8252)** | Autorización PKCE en navegador | `GET https://accounts.google.com/o/oauth2/v2/auth` | Parámetros `code_challenge`, `code_challenge_method=S256`, `state`, `redirect_uri=http://127.0.0.1:<puerto>`, `access_type=offline`, `prompt=consent`. |
-| **Google OAuth 2.0** | Intercambio y refresco de tokens | `POST https://oauth2.googleapis.com/token` | Envía `code_verifier` (PKCE); tokens guardados exclusivamente en `keyring` DPAPI. |
-| **Google OAuth 2.0** | Revocación al desconectar | `POST https://oauth2.googleapis.com/revoke` | `Content-Type: application/x-www-form-urlencoded`, cuerpo `token=<access_or_refresh_token>`. |
-| **Google Calendar API v3** | Listar calendarios del usuario | `GET https://www.googleapis.com/calendar/v3/users/me/calendarList` | `Authorization: Bearer <ACCESS_TOKEN>`. Soporta `pageToken`, `maxResults`. |
-| **Google Calendar API v3** | Crear calendario secundario «NEXORA» | `POST https://www.googleapis.com/calendar/v3/calendars` | Cuerpo JSON `{summary, description, timeZone}`. |
-| **Google Calendar API v3** | Leer / sincronizar eventos | `GET https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events` | Soporta `timeMin`/`timeMax`, `privateExtendedProperty=nexora_uid=...` y `syncToken` incremental (manejo de `410 Gone` con resincronización completa). |
-| **Google Calendar API v3** | Reconciliar evento puntual (`409`/timeout) | `GET https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events/{eventId}` | Recupera `etag` y `status` para evitar duplicados ante red ambigua. |
-| **Google Calendar API v3** | Crear evento idempotente | `POST https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events` | Envía `id` determinista `base32hex`, `extendedProperties.private` y `reminders.overrides` (5 min). |
-| **Google Calendar API v3** | Actualizar evento parcial | `PATCH https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events/{eventId}` | Semántica `PATCH` (no sobrescribe campos ajenos) + verificación de `etag`. |
-| **Google Calendar API v3** | Eliminar evento | `DELETE https://www.googleapis.com/calendar/v3/calendars/{calendarId}/events/{eventId}` | Limpieza al borrar/reorganizar sesiones administradas por NEXORA. |
-
-### 4.11.3. Manejo de conflictos, errores, reintentos y soporte ICS
-
-| Escenario de conflicto / fallo | Detección | Estrategia de resolución |
-|---|---|---|
-| **Evento modificado externamente** | `etag` remoto difiere del último `etag` guardado | Se registra en la pestaña **Conflictos** mostrando diff local vs. remoto; política configurable (`ask_user` por defecto, `nexora_wins`, `keep_external_snapshot`). |
-| **Evento eliminado externamente** | API devuelve `404` / `410` o `status="cancelled"` | Marca conflicto `deleted_remotely` con opciones: *Recrear en Google* (incrementando `generation_seq`) o *Desvincular de Sync* (nunca borra la sesión local sin permiso). |
-| **Conflicto de creación / HTTP `409` o respuesta ambigua de red** | `HTTP 409 duplicate` en `events.insert` o `sync_status = uncertain_network` tras timeout | Consulta `events.get(calendarId, deterministic_id)` (y respaldo por `privateExtendedProperty=nexora_uid`) para recuperar el evento ya creado en Google, reconciliar `etag`/`payload_hash` y evitar duplicados. |
-| **Fallo de red / timeout / HTTP 429–5xx** | Excepción HTTP/socket | Reintentos automáticos con *exponential backoff* + *jitter* (hasta 3 intentos); registra resultado ambiguo si ocurrió durante creación y conserva cola `pending_push`/`uncertain_network` sin perder cambios. |
-| **Token expirado / revocado (`401`/`invalid_grant`)** | Error OAuth | Intenta refresh silencioso; si falla, cambia estado de conexión a `reauth_required`, pausa sincronización y muestra banner de reconexión en 1 clic. |
-| **Actualización parcial de lote** | Registro por ítem en `RegistroSincronizacion` | Cada evento confirma su estado independientemente para reanudar solo los pendientes en el siguiente ciclo. |
-
-- **Secciones UI del módulo:** *Conexiones*, *Sincronización* (manual + automática configurable), *Conflictos* e *Historial*.
-- **Soporte ICS (`icalendar==7.3.2`):** La exportación/importación manual de archivos `.ics` estándar RFC 5545 (con `VTIMEZONE` / `America/Bogota`, excepciones `EXDATE` y `VALARM` de 5 min) se implementa como capacidad local offline reutilizable (disponible desde Fase 3 para cargar compromisos externos manuales sin conexión y ampliada/centralizada en Sync en Fase 6).
+- **Exportación RFC 5545 (`ics_exporter.py` + `ExportIcsCalendarUseCase`):**
+  - Exporta clases del horario activo, sesiones de trabajo vigentes de Tasks, eventos personales y entregas pendientes en un archivo `.ics` estándar con `VTIMEZONE` (`America/Bogota` o zona configurada), `RRULE`, `EXDATE` y alarmas `VALARM` (`TRIGGER:-PT5M` por defecto, respetando overrides individuales de `ConfiguracionNotificacion`).
+  - Ofrece dos acciones directas: **«Exportar archivo .ics»** (para guardarlo o importarlo en Google Calendar web en 2 clics) y **«Abrir en mi calendario del sistema»** (genera el `.ics` en `data/exports/` y lo abre con la aplicación de calendario predeterminada de Windows/SO).
+- **Importación manual offline `.ics`:** Centralizada en Sync reutilizando `ImportIcsCalendarUseCase` (100% offline).
+- **Secciones UI del módulo Sync:** *Conexiones* (guía paso a paso + suscripciones activas), *Sincronización e ICS* (KPIs, auto-sync periódico, recordatorios y centro `.ics`), *Eventos Externos* (bloques leídos que afectan disponibilidad) e *Historial* (auditoría de `RegistroSincronizacion`).
 
 ---
 
@@ -1324,9 +1286,9 @@ NEXORA utiliza **SQLite 3** en modo **WAL (`journal_mode=WAL`)** con `PRAGMA for
 | 20 | `SesionTrabajo` | `id` | `jornada_id`, `evento_calendario_id`, `inicio_utc`, `fin_utc`, `duracion_min`, `estado` (`programada`, `en_curso`, `completada`, `reprogramada`, `cancelada`), `tiempo_real_min` | Vincula cada bloque ejecutable de Tasks con el calendario. |
 | 21 | `EventoCalendario` | `id` | `usuario_id`, `tipo_evento` (`clase`, `sesion_trabajo`, `entrega`, `personal`, `ics_importado`, `externo_sync`), `titulo`, `descripcion`, `ubicacion_texto`, `inicio_utc`, `fin_utc`, `todo_el_dia`, `bloquea_disponibilidad`, `referencia_entidad_id`, `recurrencia_rrule`, `exdates_json`, `recurrencia_padre_id (nullable)`, `recurrence_instance_date (nullable)` | Base unificada de calendario y disponibilidad con soporte de excepciones de recurrencia (fechas canceladas e instancias reprogramadas). En MVP opera sin `externo_sync`. |
 | 22 | `CapacidadDiaria` | `id` | `usuario_id`, `dia_semana (nullable)`, `fecha_especifica (nullable)`, `max_horas`, `max_sesiones`, `duracion_min_min`, `duracion_max_min`, `descanso_min`, `max_consecutivas`, `es_dia_descanso`, `reserva_libre_min` | Permite excepciones por día de semana o fecha puntual sobre los valores globales de `nexora_config.json`. |
-| 23 | `ConexionExterna` | `id` | `usuario_id`, `proveedor` (`google_calendar`, `ics`), `cuenta_etiqueta`, `auth_mode`, `calendar_target_id`, `estado` (`conectada`, `reauth_required`, `desconectada`), `last_sync_at` | **Sin tokens aquí** (solo `keyring_ref_id`). |
-| 24 | `EventoExterno` | `id`, UQ `(conexion_id, external_calendar_id, external_event_id)` | `conexion_id`, `evento_calendario_id`, `external_calendar_id`, `external_event_id` (determinista base32hex), `generation_seq`, `nexora_uid`, `etag`, `payload_hash`, `sync_status` (`synced`, `pending_push`, `in_flight_create`, `uncertain_network`, `conflict`, `deleted_remotely`), `last_synced_at` | Identidad inequívoca multi-calendario + `event.id` determinista para recuperación ante timeouts/HTTP 409 y mitigación de duplicados. |
-| 25 | `RegistroSincronizacion` | `id` | `conexion_id`, `iniciado_at`, `finalizado_at`, `estado`, `creados`, `actualizados`, `cancelados`, `conflictos`, `detalle_errores_json` | Auditoría de ejecuciones de Sync. |
+| 23 | `ConexionExterna` | `id`, UQ `(keyring_ref_id)` | `usuario_id`, `proveedor` (`google_ical`, `outlook_ical`, `apple_ical`, `ics_url`), `cuenta_etiqueta`, `url_masked`, `color_hex`, `etag_http`, `last_modified_http`, `habilitada`, `estado` (`activa`, `pausada`, `error`), `last_error`, `last_sync_at` | **Sin URL secreta aquí** (solo `keyring_ref_id` en almacén seguro DPAPI). |
+| 24 | `EventoExterno` | `id`, UQ `(conexion_id, external_calendar_id, external_event_id)` | `conexion_id`, `evento_calendario_id`, `external_calendar_id`, `external_event_id`, `nexora_uid`, `titulo_resumen`, `sync_status`, `last_synced_at` | Trazabilidad idempotente entre suscripciones `.ics` remotas y eventos `externo_sync` de solo lectura. |
+| 25 | `RegistroSincronizacion` | `id` | `conexion_id`, `tipo_disparo`, `iniciado_at`, `finalizado_at`, `estado` (`running`, `success`, `not_modified`, `partial`, `failed`), `creados`, `actualizados`, `cancelados`, `importados`, `conflictos`, `omitidos`, `detalle_errores_json` | Auditoría histórica de cada sincronización de suscripciones `.ics`. |
 | 26 | `ConfiguracionNotificacion` | `id` | `entidad_tipo`, `entidad_id`, `habilitada`, `anticipacion_min` (default `5`), `canal` (`google_popup`, `desktop`, `ambos`) | Sobreescribe recordatorios individuales por sesión/entrega. |
 | 27 | `Recomendacion` | `id` | `usuario_id`, `tipo`, `titulo`, `explicacion`, `motivo_json`, `accion_sugerida_json`, `prioridad`, `estado`, `creada_at`, `expira_at` | Persiste recomendaciones deterministas e híbridas de Intelligence. |
 | 28 | `HistorialEstado` | `id` | `entidad_tipo`, `entidad_id`, `estado_anterior`, `estado_nuevo`, `origen` (`manual`, `automatico`, `replanificacion`, `assisgo`), `nota`, `registrado_at` | Trazabilidad inmutable de cambios de estado. |
@@ -1599,51 +1561,33 @@ sequenceDiagram
     VM-->>U: Toast con botón Abrir PDF y Abrir carpeta
 ```
 
-### 11. Sincronización con Google Calendar (Sync)
+### 11. Sincronización de calendarios externos por URL `.ics` (Sync)
 
 ```mermaid
 sequenceDiagram
-    participant TRIG as Disparo (Manual / Timer / EventBus)
-    participant UC as SyncGoogleCalendarUseCase
+    participant TRIG as Disparo (Manual / Timer)
+    participant UC as SyncIcsSubscriptionsUseCase
     participant KR as KeyringStore
+    participant HTTP as HttpxIcsFeedFetcher
+    participant PAR as ICalendarOfflineParser
     participant DB as SQLite
-    participant GC as Google Calendar API v3
 
-    TRIG->>UC: sync(conexionId)
-    UC->>KR: Obtener access_token / refresh_token
-    alt Token expirado
-        UC->>GC: Refrescar token OAuth2
-        alt Refresh revocado
-            UC->>DB: Marcar ConexionExterna = reauth_required
-            UC-->>TRIG: Emitir alerta de reconexión
-        end
+    TRIG->>UC: sync_subscription(subId)
+    UC->>KR: Leer URL secreta iCal por keyring_ref_id
+    UC->>HTTP: GET https://... (If-None-Match / If-Modified-Since)
+    alt HTTP 304 Not Modified
+        HTTP-->>UC: not_modified=True
+        UC->>DB: Registrar RegistroSincronizacion(estado=not_modified)
+    else HTTP 200 OK
+        HTTP-->>UC: bytes .ics + nuevo ETag / Last-Modified
+        UC->>PAR: parse_ics_bytes_detailed(bytes)
+        PAR-->>UC: eventos validos (RRULE/EXDATE/RECURRENCE-ID/CANCELLED) + rechazados
+        UC->>DB: Upsert EventoCalendario(tipo=externo_sync, prefix=icsurl:subId:) + limpiar obsoletos
+        UC->>DB: Guardar ETag/Last-Modified y RegistroSincronizacion
+        UC-->>TRIG: Emitir sync.completed + calendar.updated (actualiza AvailabilityEngine)
+    else Error de red / HTTP 4xx-5xx
+        UC->>DB: Marcar estado=error + detalle redactado (sin URL secreta)
     end
-    UC->>DB: Leer cola EventoExterno (pending_push / uncertain_network) y calendario destino
-    loop Por cada evento pendiente (creación / actualización / cancelación)
-        alt Creación nueva o recuperación tras uncertain_network
-            UC->>DB: Persistir external_event_id determinista base32hex y sync_status=in_flight_create
-            UC->>GC: events.insert(id=deterministic_id, extendedProperties.nexora_uid, reminders=5m)
-            alt Timeout o error de red ambiguo
-                UC->>DB: Marcar sync_status=uncertain_network y auditar en RegistroSincronizacion
-            else HTTP 409 Conflict (ya existe)
-                UC->>GC: events.get(calendarId, deterministic_id) para recuperar y reconciliar etag/payload
-                UC->>DB: Actualizar EventoExterno=synced (o conflict si cancelled remotamente)
-            else 200 OK
-                UC->>DB: Actualizar EventoExterno=synced + etag + payload_hash
-            end
-        else Actualización o cancelación existente
-            UC->>GC: Verificar etag dentro de external_calendar_id y saltar si payload_hash no cambió
-            alt Cambio externo incompatible (etag difiere) o borrado remoto
-                UC->>DB: Marcar EventoExterno=conflict y crear detalle diff
-            else Compatible
-                UC->>GC: events.patch / events.delete con reminders (default 5 min)
-                GC-->>UC: nuevo etag
-                UC->>DB: Actualizar EventoExterno=synced + payload_hash
-            end
-        end
-    end
-    UC->>GC: Leer eventos de calendarios externos seleccionados (solo lectura)
-    UC->>DB: Actualizar EventoCalendario(tipo=externo_sync) y RegistroSincronizacion
 ```
 
 ### 12. Uso de NEXORA AssisGo (lectura libre + confirmación de escritura)
@@ -1806,16 +1750,16 @@ El desarrollo se organiza en **9 fases secuenciales (Fase 0 a Fase 8)** siguiend
 - **Riesgos:** Respuestas JSON malformadas de modelos pequeños locales (mitigado con validación Pydantic + `response_format` + fallback determinista automático); fallos de descarga o memoria en sidecar (mitigado con descarga resumible SHA-256, perfil Eco 0.5B y aislamiento en subproceso).
 - **Complejidad:** Media-Alta.
 
-### Fase 6 — Módulo Sync (Google Calendar, notificaciones e ICS) *(Post-MVP v1.2)*
-- **Objetivo:** Sincronizar la planificación de NEXORA con Google Calendar sin duplicados, habilitar recordatorios móviles (5 min) y soportar archivos `.ics`.
-- **Alcance:** Flujo OAuth 2.0 Desktop PKCE + loopback (`client_secret.json` propio + modo distribuible futuro) con tokens en `keyring`; cliente Google Calendar API v3 con `extendedProperties` y `etag`; sincronización unidireccional de eventos propios + lectura de calendarios externos para disponibilidad; cola offline `pending_push` y reintentos con backoff; gestión de recordatorios (5 min default); interfaz de Conexiones, Sincronización, Conflictos e Historial; adaptador `.ics` (`icalendar`).
-- **Tareas clave:** Implementar OAuth PKCE y gestión segura de tokens; implementar motor de sincronización idempotente y detector de conflictos; integrar eventos externos al `AvailabilityEngine`; crear adaptador ICS y vistas del módulo Sync.
-- **Dependencias:** Fase 3 y Fase 4 (puede ejecutarse en paralelo parcial con Fase 5, pero se recomienda inmediatamente después para consolidar eventos).
+### Fase 6 — Módulo Sync (Suscripciones iCalendar HTTPS, exportación `.ics` y recordatorios) *(Post-MVP v1.2)*
+- **Objetivo:** Integrar calendarios externos (Google Calendar, Outlook, Apple iCloud o cualquier feed RFC 5545) en la disponibilidad de NEXORA y facilitar la exportación `.ics` con recordatorios hacia el calendario del PC/móvil, **sin OAuth ni verificación de terceros**.
+- **Alcance:** Suscripciones remotas por enlace iCal (`https://` y `webcal://` normalizado) con URL secreta guardada exclusivamente en `keyring`; descarga segura con caché `ETag`/`Last-Modified` (`304 Not Modified`), límite de tamaño, backoff en `429`/`5xx` y redacción de secretos; parseo RFC 5545 reutilizando `ICalendarOfflineParser` (con `RRULE`, `EXDATE`, `RECURRENCE-ID`, `STATUS:CANCELLED`); integración de eventos externos de solo lectura (`externo_sync`) en `AvailabilityEngine` y `LoadBalancer`; exportación `.ics` inteligente con `VTIMEZONE` y `VALARM` (5 min default + overrides individuales) + botón «Abrir en Calendario del sistema»; guía paso a paso visual por proveedor en **Conexiones**; pestañas *Conexiones*, *Sincronización e ICS*, *Eventos Externos* e *Historial*.
+- **Tareas clave:** Implementar `HttpxIcsFeedFetcher`, casos de uso de suscripciones y sincronización idempotente, exportación `.ics` + apertura nativa, guía paso a paso por proveedor en `SyncShellPage.qml`, protección solo lectura de `externo_sync` y pruebas unitarias/E2E.
+- **Dependencias:** Fase 3 y Fase 4.
 - **Orden:** 7.º.
-- **Entregables:** Integración Google Calendar robusta sin duplicados, resolución visual de conflictos y exportación/importación `.ics`.
-- **Criterios de aceptación:** Re-ejecutar sincronización o reintentar tras timeout simulado en creación no genera duplicados (validando `event.id` determinista base32hex + recuperación ante HTTP `409` + estado `uncertain_network` + unicidad `(conexion_id, external_calendar_id, external_event_id)` con múltiples calendarios); los eventos externos leídos de Google Calendar se integran limpiamente en `AvailabilityEngine`; reorganizar un plan en Tasks actualiza/cancela exactamente los eventos impactados; eventos creados muestran recordatorio de 5 min; desconectar cuenta revoca tokens y limpia `keyring`; cortes de red mantienen cola pendiente sin perder datos.
-- **Riesgos:** Expiración de tokens en modo Testing de Google Cloud (7 días si el usuario no publica su app personal en modo producción privada — documentado en guía); límites de cuota API.
-- **Complejidad:** Alta.
+- **Entregables:** Módulo Sync sin OAuth apto para usuarios no técnicos, lectura multi-calendario en `AvailabilityEngine` y exportación/importación `.ics` completa.
+- **Criterios de aceptación:** Agregar una suscripción `.ics` guarda la URL secreta solo en `keyring` (cero texto plano en SQLite/config/logs); re-sincronizar no duplica eventos y respeta `304 Not Modified`; eventos cancelados o eliminados del feed remoto se limpian automáticamente sin afectar tareas ni clases locales; eventos `externo_sync` bloquean disponibilidad en `AvailabilityEngine` y no pueden editarse/borrarse desde el calendario manual; exportar `.ics` incluye `VTIMEZONE`, `EXDATE` y `VALARM` de 5 min; eliminar una suscripción borra la URL de `keyring` y limpia opcionalmente sus bloques locales.
+- **Riesgos:** Feeds `.ics` con recurrencias no estándar o caídas temporales del servidor remoto (mitigado con validación estricta por evento, backoff y aislamiento de errores en historial).
+- **Complejidad:** Media.
 
 ### Fase 7 — NEXORA AssisGo (asistente conversacional transversal) *(Post-MVP v1.3)*
 - **Objetivo:** Integrar el asistente conversacional conectado a todos los módulos respetando arquitectura por capas, obligatoriedad de IA activa, System Prompt personalizable y confirmación explícita de escrituras.
@@ -1955,7 +1899,7 @@ NEXORA se considerará terminado en sus hitos respectivos cuando cumpla verifica
 
 ### Hito B — Finalización del Producto Integral (Fases 5 a 8)
 - [ ] **Intelligence:** Recomendaciones deterministas, productividad, simulador *what-if* aislado y arquitectura IA de 3 modos mutuamente excluyentes (Determinista, Sidecar Local 1-Clic con perfiles de RAM `auto`/`eco`/`standard` y auto-apagado, y Nube estilo Make.com con verificación 0-tokens), opt-in en Tasks, aviso de consumo reiniciable y compatibilidad segura con `--dev-ephemeral`.
-- [ ] **Sync:** OAuth 2.0 PKCE cliente público operativo con tokens exclusivamente en `keyring`, sincronización Google Calendar con idempotencia reforzada (`event.id` determinista base32hex + `(conexion_id, external_calendar_id, external_event_id)` + recuperación ante HTTP `409`/`uncertain_network`), recordatorios de 5 min por defecto, integración de eventos externos en disponibilidad, gestión de conflictos, reintentos y soporte `.ics`.
+- [ ] **Sync:** Suscripciones remotas iCalendar HTTPS (`.ics` / `webcal://`) compatibles con Google Calendar, Outlook y Apple iCloud con URLs secretas exclusivamente en `keyring`, guía paso a paso visual por proveedor, caché `ETag`/`Last-Modified` (`304 Not Modified`), integración de eventos externos de solo lectura en `AvailabilityEngine`, exportación `.ics` RFC 5545 con `VTIMEZONE`/`VALARM` (5 min default) + apertura en el calendario del sistema, e historial auditable.
 - [ ] **AssisGo:** Asistente transversal operativo en drawer y en Intelligence (con estado guiado si la IA está desactivada), tool-calling (`--jinja` en local / OpenAI-compatible en nube) y streaming SSE, lecturas inmediatas, confirmación explícita en tarjeta preview con protección *anti-stale* (`state_fingerprint` + TTL) para toda escritura y 100% de acciones canalizadas vía casos de uso de `Application`.
 - [ ] **Seguridad y distribución:** Cero secretos en texto plano (Zero-Leak en config, logs y URLs); instalador Windows `onedir` + Inno Setup probado en equipo limpio (sin embeber modelos GGUF), con actualización verificada sin sobrescribir `nexora_config.json`, `nexora.db` ni `%LOCALAPPDATA%\NEXORA\ai_models\` y manifiesto LGPLv3 incluido.
 
@@ -1970,6 +1914,6 @@ Para ejecutar el desarrollo de **NEXORA** con control técnico, cero improvisaci
 3. **Estructura física y configuración:** Separación estricta entre código fuente (`src/nexora/`), pruebas estratificadas (`tests/`), preferencias de usuario (`%APPDATA%\NEXORA\nexora_config.json`), datos transaccionales y adjuntos (`%LOCALAPPDATA%\NEXORA\data\nexora.db` y `attachments\`) y secretos (`keyring` del SO).
 4. **Orden de desarrollo y corte MVP:**
    - **Primero (MVP v1.0 — Fases 0 a 4, 100% offline):** Fundamentos/Gate 0.1/UI/Temas/Config/WAL Backup → Procesador 2D de los 4 PDF reales + Reconciliación multi-etapa + Comparación Histórica → Generador HiGHS MILP (`ScheduleSolveOutcome` desacoplado) + Editor → Calendario con excepciones + `.ics` manual + Carga Diaria → Tasks SIGA + Adjuntos + Replanificación preservando tiempo y progreso + Exportación PDF.
-   - **Segundo (Post-MVP — Fases 5 a 8):** Intelligence + IA desacoplada (v1.1) → Sync Google Calendar cliente público PKCE + `event.id` determinista (v1.2) → NEXORA AssisGo con confirmación *anti-stale* (v1.3) → Consolidación QA, seguridad e instalador Windows (v1.4).
+   - **Segundo (Post-MVP — Fases 5 a 8):** Intelligence + IA desacoplada (v1.1) → Sync universal por suscripciones `.ics` HTTPS + exportación RFC 5545 (v1.2) → NEXORA AssisGo con confirmación *anti-stale* (v1.3) → Consolidación QA, seguridad e instalador Windows (v1.4).
 5. **Evolución futura (v2.0+):** Notificaciones nativas propias con ejecución en segundo plano / *system tray* (una vez validado el rendimiento real), sincronización bidireccional completa con `syncToken` en Google Calendar, soporte para Outlook/CalDAV, adaptadores para otros sistemas académicos además de Academusoft, paquetes nativos para macOS y Linux, y eventual publicación con firma digital y Client ID OAuth verificado.
 6. **Primer paso accionable al aprobar este plan:** Actualizar el intérprete local a **`Python 3.15.2` estándar (64-bit, GIL habilitado)**, crear `.venv` y ejecutar el **Gate 0.1 completo** (`pip install --only-binary=:all:`, `pip check`, importaciones, QML mínimo, `highspy`, `pdfplumber`, `pypdfium2` y SQLite/SQLAlchemy/Alembic), mover `nexora.png` y `Logotipo NEXORA.png` a `src/nexora/resources/branding/` e iniciar la **Fase 0**.

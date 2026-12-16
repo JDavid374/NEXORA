@@ -1204,6 +1204,40 @@ class TasksViewModel(BaseViewModel):
         except Exception as exc:
             self._notifier.notify("Error en instrucción", str(exc), NotificationLevel.ERROR)
 
+    @Slot(int, bool)
+    def toggleAllJourneyInstructions(self, jornada_id: int, completada: bool) -> None:
+        if not self._guard_current_version("modificar instrucciones"):
+            return
+        selected = self.selectedActivity
+        version = selected.get("selected_plan_version") if isinstance(selected, dict) else None
+        if not isinstance(version, dict):
+            return
+        target_state = bool(completada)
+        instruction_ids: list[int] = []
+        for stage in version.get("etapas") or []:
+            if not isinstance(stage, dict):
+                continue
+            for journey in stage.get("jornadas") or []:
+                if not isinstance(journey, dict):
+                    continue
+                if int(journey.get("id") or 0) == int(jornada_id):
+                    for ins in journey.get("instrucciones") or []:
+                        if isinstance(ins, dict) and bool(ins.get("completada")) != target_state:
+                            instruction_ids.append(int(ins["id"]))
+                    break
+        if not instruction_ids:
+            return
+        try:
+            auto_start = bool(self._config.tasks.auto_start_on_first_session)
+            for ins_id in instruction_ids:
+                self._manage_uc.toggle_instruction(
+                    ins_id,
+                    target_state,
+                    auto_start_activity=auto_start,
+                )
+        except Exception as exc:
+            self._notifier.notify("Error en instrucciones", str(exc), NotificationLevel.ERROR)
+
     @Slot(int, str, str, str)
     def addPlanStage(
         self,

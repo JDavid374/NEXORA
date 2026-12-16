@@ -125,6 +125,7 @@ class AvailabilityEngine:
         day_start_min: int = 360,
         day_end_min: int = 1320,
         timezone_name: str = "America/Bogota",
+        include_external_sync: bool = False,
     ) -> None:
         self._max_daily_work_hours = float(max_daily_work_hours)
         self._max_daily_sessions = int(max_daily_sessions)
@@ -143,6 +144,7 @@ class AvailabilityEngine:
         self._day_end_min = int(day_end_min)
         self._timezone_name = timezone_name
         self._tz = ZoneInfo(timezone_name)
+        self._include_external_sync = bool(include_external_sync)
 
     def resolve_policy(
         self,
@@ -201,9 +203,14 @@ class AvailabilityEngine:
         occurrences: Sequence[CalendarOccurrence],
         capacity_overrides: Sequence[CapacidadDiaria] = (),
         *,
-        include_external_sync: bool = False,
+        include_external_sync: bool | None = None,
     ) -> DailyAvailabilitySummary:
         """Evalua disponibilidad, ocupacion, huecos libres y advertencias para una fecha."""
+        effective_include_ext = (
+            self._include_external_sync
+            if include_external_sync is None
+            else bool(include_external_sync)
+        )
         policy = self.resolve_policy(target_day, capacity_overrides)
         day_span = max(60, policy.day_end_min - policy.day_start_min)
 
@@ -215,7 +222,7 @@ class AvailabilityEngine:
         all_blocking_intervals: list[tuple[int, int]] = []
 
         for occ in occurrences:
-            if occ.tipo_evento == CalendarEventType.EXTERNO_SYNC and not include_external_sync:
+            if occ.tipo_evento == CalendarEventType.EXTERNO_SYNC and not effective_include_ext:
                 continue
             occ_on_day = (
                 occ.inicio_local.date() <= target_day <= occ.fin_local.date()
@@ -402,7 +409,7 @@ class AvailabilityEngine:
         occurrences: Sequence[CalendarOccurrence],
         capacity_overrides: Sequence[CapacidadDiaria] = (),
         *,
-        include_external_sync: bool = False,
+        include_external_sync: bool | None = None,
     ) -> list[DailyAvailabilitySummary]:
         summaries: list[DailyAvailabilitySummary] = []
         cursor = start_day

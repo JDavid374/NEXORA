@@ -752,9 +752,31 @@ Item {
                 }
             }
 
+            // Aviso explicito para eventos externos sincronizados por enlace iCal (.ics, solo lectura)
+            Rectangle {
+                Layout.fillWidth: true
+                visible: calRoot.selectedOccurrence !== null && Boolean(calRoot.selectedOccurrence.is_external_sync)
+                implicitHeight: extSyncWarnTxt.implicitHeight + 12
+                radius: Theme.radiusSm
+                color: Qt.rgba(Theme.syncAccent.r, Theme.syncAccent.g, Theme.syncAccent.b, 0.14)
+                border.width: 1
+                border.color: Theme.syncAccent
+
+                Text {
+                    id: extSyncWarnTxt
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    text: "Evento externo sincronizado por enlace iCal (.ics · solo lectura). Bloquea tu disponibilidad automáticamente; para modificarlo, edítalo en tu calendario externo y sincroniza."
+                    font.family: Theme.fontBody
+                    font.pixelSize: 11
+                    color: Theme.textPrimary
+                    wrapMode: Text.WordWrap
+                }
+            }
+
             // Reprogramacion puntual inline
             ColumnLayout {
-                visible: calRoot.rescheduleExpanded && !(calRoot.selectedOccurrence !== null && Boolean(calRoot.selectedOccurrence.is_task_session))
+                visible: calRoot.rescheduleExpanded && !(calRoot.selectedOccurrence !== null && (Boolean(calRoot.selectedOccurrence.is_task_session) || Boolean(calRoot.selectedOccurrence.is_external_sync)))
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -823,7 +845,7 @@ Item {
                 spacing: 8
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session)
+                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync)
                     text: "Cancelar solo esta fecha"
                     variant: "secondary"
                     onClicked: {
@@ -840,14 +862,14 @@ Item {
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session)
+                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync)
                     text: calRoot.rescheduleExpanded ? "Ocultar reprogramación" : "Reprogramar fecha"
                     variant: "secondary"
                     onClicked: calRoot.rescheduleExpanded = !calRoot.rescheduleExpanded
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && calRoot.selectedOccurrence.source_event_id >= 0
+                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync) && calRoot.selectedOccurrence.source_event_id >= 0
                     text: "Editar"
                     variant: "secondary"
                     onClicked: {
@@ -858,7 +880,7 @@ Item {
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && calRoot.selectedOccurrence.source_event_id >= 0
+                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync) && calRoot.selectedOccurrence.source_event_id >= 0
                     text: "Eliminar serie"
                     variant: "danger"
                     onClicked: {

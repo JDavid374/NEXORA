@@ -17,10 +17,12 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Claves OpenAI / OpenRouter / Anthropic / Groq
     (re.compile(r"\b(sk-(?:proj-|or-v1-|ant-)?[A-Za-z0-9_\-]{12,})\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\b(gsk_[A-Za-z0-9_\-]{12,})\b"), "[REDACTED_API_KEY]"),
-    # Claves API de Google y tokens OAuth de Google (ya29.* y refresh 1//*)
+    # Claves API de Google, tokens OAuth y enlaces secretos iCal (.ics privados)
     (re.compile(r"\b(AIza[0-9A-Za-z_\-]{20,})\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\b(ya29\.[0-9A-Za-z_\-\.]{16,})\b"), "[REDACTED_OAUTH_TOKEN]"),
     (re.compile(r"\b(1//[0-9A-Za-z_\-]{16,})\b"), "[REDACTED_REFRESH_TOKEN]"),
+    (re.compile(r"(private-)[0-9A-Fa-f]{12,}", re.IGNORECASE), r"\1[REDACTED_ICAL]"),
+    (re.compile(r"(/owa/calendar/)[^/\s]+(/[^/\s]+)?", re.IGNORECASE), r"\1[REDACTED_ICAL]"),
     # Parametros query string (?key=..., &access_token=...)
     (
         re.compile(

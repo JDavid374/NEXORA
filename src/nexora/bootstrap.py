@@ -58,6 +58,11 @@ from nexora.application.use_cases.planner.save_schedule_version import SaveSched
 from nexora.application.use_cases.planner.validate_historical_match import (
     ValidateHistoricalMatchUseCase,
 )
+from nexora.application.use_cases.sync.export_ics_calendar import ExportIcsCalendarUseCase
+from nexora.application.use_cases.sync.manage_ics_subscriptions import (
+    ManageIcsSubscriptionsUseCase,
+)
+from nexora.application.use_cases.sync.sync_ics_subscriptions import SyncIcsSubscriptionsUseCase
 from nexora.application.use_cases.tasks.export_plan_pdf import ExportPlanPdfUseCase
 from nexora.application.use_cases.tasks.generate_development_plan import (
     GenerateDevelopmentPlanUseCase,
@@ -72,6 +77,7 @@ from nexora.infrastructure.ai.ai_orchestrator import IntelligenceAIService
 from nexora.infrastructure.ai.local_sidecar_manager import LocalLlamaSidecarManager
 from nexora.infrastructure.ai.openai_compatible_provider import OpenAICompatibleAIProvider
 from nexora.infrastructure.ai.token_budget_guard import TokenBudgetGuard
+from nexora.infrastructure.calendar.ics_exporter import ICalendarOfflineExporter
 from nexora.infrastructure.calendar.ics_importer import ICalendarOfflineParser
 from nexora.infrastructure.configuration.manager import ConfigManager
 from nexora.infrastructure.configuration.paths import (
@@ -108,6 +114,7 @@ from nexora.infrastructure.security.keyring_store import (
     InMemoryCredentialStore,
     KeyringCredentialStore,
 )
+from nexora.infrastructure.sync.ics_feed_fetcher import HttpxIcsFeedFetcher
 from nexora.infrastructure.tasks.activity_document_extractor import (
     OfflineActivityDocumentExtractor,
 )
@@ -125,6 +132,7 @@ from nexora.presentation.viewmodels.my_schedule_vm import MyScheduleViewModel
 from nexora.presentation.viewmodels.planner_builder_vm import PlannerBuilderViewModel
 from nexora.presentation.viewmodels.planner_import_vm import PlannerImportViewModel
 from nexora.presentation.viewmodels.settings_vm import SettingsViewModel
+from nexora.presentation.viewmodels.sync_vm import SyncViewModel
 from nexora.presentation.viewmodels.tasks_vm import TasksViewModel
 
 logger = logging.getLogger(__name__)
@@ -166,6 +174,7 @@ class AppContainer:
     calendar_vm: CalendarViewModel
     tasks_vm: TasksViewModel
     intelligence_vm: IntelligenceViewModel
+    sync_vm: SyncViewModel
     import_offer_uc: ImportAcademicOfferUseCase
     historical_match_uc: RunHistoricalMatchingUseCase
     validate_match_uc: ValidateHistoricalMatchUseCase
@@ -186,6 +195,9 @@ class AppContainer:
     evaluate_recommendations_uc: EvaluateRecommendationsUseCase
     productivity_analytics_uc: ComputeProductivityAnalyticsUseCase
     simulation_service: SimulationService
+    manage_ics_subscriptions_uc: ManageIcsSubscriptionsUseCase
+    sync_ics_subscriptions_uc: SyncIcsSubscriptionsUseCase
+    export_ics_uc: ExportIcsCalendarUseCase
     ephemeral_root: Path | None = None
     _closed: bool = False
     _shutdown_clean: bool = False
@@ -220,6 +232,7 @@ class AppContainer:
             self._closed = True
 
         logger.info("Iniciando cierre ordenado de NEXORA...")
+        self.sync_vm.stop_background_tasks()
         self.reminder_scheduler.stop()
         self.local_sidecar.stop()
         self.qt_event_bridge.close()
@@ -552,6 +565,7 @@ def build_app_container(
             container_ref[0].calendar_vm.reload_from_config(fresh_config)
             container_ref[0].tasks_vm.reload_from_config(fresh_config)
             container_ref[0].intelligence_vm.refreshAll()
+            container_ref[0].sync_vm.refreshAll()
         theme_controller.reload_from_config(fresh_config)
         router.reload_from_config(fresh_config)
         shell_vm.reload_from_config(fresh_config)
@@ -576,6 +590,7 @@ def build_app_container(
             c.planner_builder_vm.refreshCatalog()
             c.my_schedule_vm.refreshAll()
             c.intelligence_vm.refreshAll()
+            c.sync_vm.refreshAll()
         return manifest
 
     settings_vm = SettingsViewModel(
@@ -744,6 +759,40 @@ def build_app_container(
 
     intelligence_vm.recommendationActionRequested.connect(_on_rec_action)
 
+    # --- Fase 6: Modulo Sync (Suscripciones iCalendar HTTPS sin OAuth + Centro ICS) ---
+    ics_feed_fetcher = HttpxIcsFeedFetcher()
+    ics_exporter = ICalendarOfflineExporter()
+    manage_ics_subscriptions_uc = ManageIcsSubscriptionsUseCase(
+        uow_factory=_uow_factory,
+        credential_store=credential_store,
+        event_bus=event_bus,
+    )
+    sync_ics_subscriptions_uc = SyncIcsSubscriptionsUseCase(
+        uow_factory=_uow_factory,
+        subscription_uc=manage_ics_subscriptions_uc,
+        feed_fetcher=ics_feed_fetcher,
+        ics_parser=ics_parser,
+        event_bus=event_bus,
+    )
+    export_ics_uc = ExportIcsCalendarUseCase(
+        uow_factory=_uow_factory,
+        ics_exporter=ics_exporter,
+    )
+    sync_vm = SyncViewModel(
+        uow_factory=_uow_factory,
+        subscription_uc=manage_ics_subscriptions_uc,
+        sync_uc=sync_ics_subscriptions_uc,
+        import_ics_uc=import_ics_uc,
+        export_ics_uc=export_ics_uc,
+        config_manager=config_manager,
+        config_getter=_get_live_config,
+        paths=paths,
+        event_bus=qt_event_bridge,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+
     reminder_scheduler = LocalReminderScheduler(
         config_getter=_get_live_config,
         query_calendar_uc=query_calendar_uc,
@@ -788,6 +837,7 @@ def build_app_container(
         calendar_vm=calendar_vm,
         tasks_vm=tasks_vm,
         intelligence_vm=intelligence_vm,
+        sync_vm=sync_vm,
         import_offer_uc=import_offer_uc,
         historical_match_uc=historical_match_uc,
         validate_match_uc=validate_match_uc,
@@ -808,6 +858,9 @@ def build_app_container(
         evaluate_recommendations_uc=evaluate_recommendations_uc,
         productivity_analytics_uc=productivity_analytics_uc,
         simulation_service=simulation_service,
+        manage_ics_subscriptions_uc=manage_ics_subscriptions_uc,
+        sync_ics_subscriptions_uc=sync_ics_subscriptions_uc,
+        export_ics_uc=export_ics_uc,
         ephemeral_root=ephemeral_root,
     )
     container_ref.append(container)
@@ -835,6 +888,7 @@ def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> N
     ctx.setContextProperty("calendarVm", container.calendar_vm)
     ctx.setContextProperty("tasksVm", container.tasks_vm)
     ctx.setContextProperty("intelligenceVm", container.intelligence_vm)
+    ctx.setContextProperty("syncVm", container.sync_vm)
 
     main_qml = qml_dir / "Main.qml"
     engine.load(str(main_qml))

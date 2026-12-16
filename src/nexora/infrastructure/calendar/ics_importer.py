@@ -109,15 +109,27 @@ class ICalendarOfflineParser:
     ) -> IcsParseOutcome:
         if not ics_path.exists() or not ics_path.is_file():
             raise PersistenceError(f"Archivo .ics no encontrado: {ics_path}")
+        return self.parse_ics_bytes_detailed(
+            ics_path.read_bytes(),
+            source_name=ics_path.name,
+            timezone_name=timezone_name,
+        )
 
+    def parse_ics_bytes_detailed(
+        self,
+        raw_bytes: bytes,
+        *,
+        source_name: str = "feed.ics",
+        timezone_name: str = "America/Bogota",
+    ) -> IcsParseOutcome:
         from icalendar import Calendar
 
         tz = ZoneInfo(timezone_name)
-        raw_bytes = ics_path.read_bytes().replace(b"\r\r\n", b"\r\n")
+        normalized_bytes = raw_bytes.replace(b"\r\r\n", b"\r\n")
         try:
-            cal = Calendar.from_ical(raw_bytes)
+            cal = Calendar.from_ical(normalized_bytes)
         except Exception as exc:
-            raise DomainValidationError(f"Archivo .ics inválido ({ics_path.name}): {exc}") from exc
+            raise DomainValidationError(f"Archivo .ics inválido ({source_name}): {exc}") from exc
 
         masters: list[EventoCalendario] = []
         overrides: list[EventoCalendario] = []
@@ -212,7 +224,7 @@ class ICalendarOfflineParser:
                 )
             else:
                 digest = hashlib.sha256(
-                    f"{ics_path.name}|{summary}|{start_utc.isoformat()}|{end_utc.isoformat()}".encode()
+                    f"{source_name}|{summary}|{start_utc.isoformat()}|{end_utc.isoformat()}".encode()
                 ).hexdigest()[:24]
                 external_uid = f"ics:gen:{digest}"
 

@@ -27,6 +27,11 @@ class AppPaths:
     fonts_dir: Path
     qml_dir: Path
 
+    @property
+    def exports_dir(self) -> Path:
+        """Directorio de exportaciones rapidas (p. ej. calendario .ics para abrir en el sistema)."""
+        return self.data_dir / "exports"
+
     def ensure_runtime_dirs(self) -> None:
         """Crea directorios de ejecucion si no existen."""
         for directory in (

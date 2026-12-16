@@ -70,6 +70,11 @@ class ManageCalendarEventsUseCase:
                 f"Operación denegada: no se puede {action} un evento vinculado a una sesión "
                 "de Tasks desde el calendario. Usa «Reorganizar plan» en el módulo Tasks."
             )
+        if uow.calendar_repo.is_external_sync_event(int(event_id)):
+            raise DomainValidationError(
+                f"Operación denegada: no se puede {action} un evento externo sincronizado "
+                "por enlace iCal (.ics, solo lectura)."
+            )
 
     def update_event(self, cmd: UpdateCalendarEventCommand) -> EventoCalendario:
         inicio_utc = _local_to_utc(cmd.inicio_local, cmd.timezone_name)

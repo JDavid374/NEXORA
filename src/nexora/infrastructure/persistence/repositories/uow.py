@@ -11,6 +11,7 @@ from nexora.infrastructure.persistence.repositories.academic_repo import Academi
 from nexora.infrastructure.persistence.repositories.calendar_repo import CalendarRepository
 from nexora.infrastructure.persistence.repositories.intelligence_repo import IntelligenceRepository
 from nexora.infrastructure.persistence.repositories.schedule_repo import ScheduleRepository
+from nexora.infrastructure.persistence.repositories.sync_repo import SyncRepository
 from nexora.infrastructure.persistence.repositories.tasks_repo import TasksRepository
 
 
@@ -25,6 +26,7 @@ class SqlAlchemyUnitOfWork:
         self._calendar_repo: CalendarRepository | None = None
         self._tasks_repo: TasksRepository | None = None
         self._intelligence_repo: IntelligenceRepository | None = None
+        self._sync_repo: SyncRepository | None = None
 
     @property
     def session(self) -> Session:
@@ -62,6 +64,12 @@ class SqlAlchemyUnitOfWork:
             self._intelligence_repo = IntelligenceRepository(self.session)
         return self._intelligence_repo
 
+    @property
+    def sync_repo(self) -> SyncRepository:
+        if self._sync_repo is None:
+            self._sync_repo = SyncRepository(self.session)
+        return self._sync_repo
+
     def __enter__(self) -> Self:
         self._session = self._session_factory()
         self._academic_repo = None
@@ -69,6 +77,7 @@ class SqlAlchemyUnitOfWork:
         self._calendar_repo = None
         self._tasks_repo = None
         self._intelligence_repo = None
+        self._sync_repo = None
         return self
 
     def __exit__(
@@ -86,6 +95,7 @@ class SqlAlchemyUnitOfWork:
             self._calendar_repo = None
             self._tasks_repo = None
             self._intelligence_repo = None
+            self._sync_repo = None
             if self._session is not None:
                 self._session.close()
                 self._session = None
