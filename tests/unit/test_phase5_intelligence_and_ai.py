@@ -388,11 +388,19 @@ def test_local_sidecar_ram_profile_download_sha256_and_idle_shutdown(tmp_path: P
     assert base_url.startswith("http://127.0.0.1:")
     assert model_id == LOCAL_MODEL_CATALOG[LocalRamProfile.ECO].model_id
     assert "--ctx-size" in launched_cmds[0]
-    assert "--mmap" in launched_cmds[0]
+    assert "4096" in launched_cmds[0]
+    assert "--parallel" in launched_cmds[0]
+    assert "--mmap" not in launched_cmds[0]
     assert "--jinja" in launched_cmds[0]
     assert mgr.get_status().is_running is True
 
-    # Forzar auto-apagado por inactividad (disparando callback)
+    # Mientras hay una inferencia activa (active_request), el auto-apagado NO debe matar el proceso
+    with mgr.active_request(30):
+        mgr._on_idle_timeout()
+        assert fake_proc.terminated is False
+        assert mgr.get_status().is_running is True
+
+    # Al salir de active_request, el auto-apagado por inactividad si detiene el proceso
     mgr._on_idle_timeout()
     assert fake_proc.terminated is True
     assert mgr.get_status().is_running is False
@@ -400,6 +408,92 @@ def test_local_sidecar_ram_profile_download_sha256_and_idle_shutdown(tmp_path: P
     # Borrar modelo local libera disco
     assert mgr.delete_local_model(LocalRamProfile.AUTO) is True
     assert not dest.exists()
+
+
+def test_local_sidecar_startup_crash_surfaces_stderr_detail(tmp_path: Path) -> None:
+    """Si llama-server termina al iniciar, el error debe exponer la ultima linea de stderr."""
+
+    class _CrashingProc:
+        def poll(self) -> int:
+            return 1
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 1
+
+        def kill(self) -> None:
+            pass
+
+    def _crash_launcher(_cmd: list[str], **kwargs: Any) -> Any:
+        stderr_handle = kwargs.get("stderr")
+        if stderr_handle is not None and hasattr(stderr_handle, "write"):
+            stderr_handle.write(b"error: invalid argument: --bad-flag\n")
+            stderr_handle.flush()
+        return _CrashingProc()
+
+    mgr = LocalLlamaSidecarManager(
+        tmp_path / "ai_models",
+        ram_detector=lambda: 8.0,
+        process_launcher=_crash_launcher,
+        health_checker=lambda _url: False,
+    )
+    mgr.binary_path().parent.mkdir(parents=True, exist_ok=True)
+    mgr.binary_path().write_bytes(b"MZ-fake")
+    model_p = mgr.model_path(LocalRamProfile.ECO)
+    model_p.parent.mkdir(parents=True, exist_ok=True)
+    model_p.write_bytes(b"GGUF-fake")
+
+    with pytest.raises(DomainError, match="error: invalid argument: --bad-flag"):
+        mgr.ensure_running(requested_profile=LocalRamProfile.ECO, startup_timeout_seconds=2.0)
+
+
+@respx.mock
+def test_local_sidecar_chat_structured_uses_json_schema_with_fallback() -> None:
+    """En modo LOCAL_SIDECAR usa response_format=json_schema y cae a json_object ante HTTP 400."""
+    provider = OpenAICompatibleAIProvider()
+    route = respx.post("http://127.0.0.1:18080/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(400, text='{"error":"json_schema unsupported"}'),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"minutos_estimados": 120, "complejidad": "media", '
+                                    '"jornadas_sugeridas": 2, "justificacion": "Dos bloques claros."}'
+                                )
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120},
+                },
+            ),
+        ]
+    )
+    local_cfg = AIProviderCallConfig(
+        mode=AIMode.LOCAL_SIDECAR,
+        provider_id="local_sidecar",
+        base_url="http://127.0.0.1:18080/v1",
+        model="qwen2.5-1.5b-instruct",
+        timeout_seconds=30.0,
+    )
+    parsed, usage = provider.chat_structured(
+        local_cfg,
+        system_prompt="Estima carga",
+        user_prompt="Taller corto",
+        response_schema=AIWorkloadEstimateSchema,
+    )
+    assert parsed.minutos_estimados == 120
+    assert usage.total_tokens == 120
+    assert len(route.calls) == 2
+    first_body = route.calls[0].request.content.decode("utf-8")
+    second_body = route.calls[1].request.content.decode("utf-8")
+    assert '"type":"json_schema"' in first_body or '"type": "json_schema"' in first_body
+    assert '"type":"json_object"' in second_body or '"type": "json_object"' in second_body
 
 
 @respx.mock

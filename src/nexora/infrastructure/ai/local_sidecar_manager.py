@@ -3,7 +3,7 @@
 Garantias del Plan Maestro (Seccion 4.12.3):
 - Deteccion automatica de RAM via GlobalMemoryStatusEx (eco 0.5B si <12GB, standard 1.5B si >=12GB).
 - Descarga on-demand resumible (Range + archivo .part) con verificacion SHA-256 antes de activar.
-- Ejecucion bajo demanda en loopback efimero `127.0.0.1:<puerto>` con `--ctx-size 2048 --mmap --jinja`.
+- Ejecucion bajo demanda en loopback efimero `127.0.0.1:<puerto>` con `--ctx-size 4096 --parallel 1 --jinja`.
 - Auto-apagado por inactividad (`local_idle_shutdown_seconds`, por defecto 180 s) -> 0 MB RAM en reposo.
 - Apagado inmediato al cambiar de modo o cerrar la aplicacion.
 """
@@ -20,7 +20,8 @@ import sys
 import threading
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -170,6 +171,7 @@ class LocalLlamaSidecarManager:
         self._active_profile: LocalRamProfile | None = None
         self._idle_timer: threading.Timer | None = None
         self._idle_timeout_seconds: int = 180
+        self._active_requests: int = 0
 
     @property
     def models_root(self) -> Path:
@@ -221,14 +223,33 @@ class LocalLlamaSidecarManager:
             if idle_shutdown_seconds is not None:
                 self._idle_timeout_seconds = max(30, int(idle_shutdown_seconds))
             self._cancel_idle_timer_unlocked()
-            if not self._is_process_alive_unlocked():
+            if self._active_requests > 0 or not self._is_process_alive_unlocked():
                 return
             timer = threading.Timer(float(self._idle_timeout_seconds), self._on_idle_timeout)
             timer.daemon = True
             timer.start()
             self._idle_timer = timer
 
+    @contextmanager
+    def active_request(self, idle_shutdown_seconds: int | None = None) -> Iterator[None]:
+        """Pausa el auto-apagado por inactividad mientras exista una inferencia activa."""
+        with self._lock:
+            if idle_shutdown_seconds is not None:
+                self._idle_timeout_seconds = max(30, int(idle_shutdown_seconds))
+            self._active_requests += 1
+            self._cancel_idle_timer_unlocked()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active_requests = max(0, self._active_requests - 1)
+                if self._active_requests == 0 and self._is_process_alive_unlocked():
+                    self.touch_activity()
+
     def _on_idle_timeout(self) -> None:
+        with self._lock:
+            if self._active_requests > 0:
+                return
         logger.info("Auto-apagado por inactividad de llama-server local (0 MB RAM en reposo).")
         self.stop()
 
@@ -298,8 +319,9 @@ class LocalLlamaSidecarManager:
                 "--model",
                 str(gguf_path),
                 "--ctx-size",
-                "2048",
-                "--mmap",
+                "4096",
+                "--parallel",
+                "1",
                 "--jinja",
                 "--threads",
                 str(threads),
@@ -309,12 +331,20 @@ class LocalLlamaSidecarManager:
                 creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
             logger.info("Iniciando sidecar local llama-server en 127.0.0.1:%d (%s)", port, spec.model_id)
-            proc = self._process_launcher(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
-            )
+            self._models_root.mkdir(parents=True, exist_ok=True)
+            log_path = self._models_root / "llama-server.log"
+            stderr_handle = None
+            try:
+                stderr_handle = log_path.open("wb")
+                proc = self._process_launcher(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_handle,
+                    creationflags=creationflags,
+                )
+            finally:
+                if stderr_handle is not None:
+                    stderr_handle.close()
             self._process = proc
             self._port = port
             self._active_profile = effective
@@ -325,8 +355,14 @@ class LocalLlamaSidecarManager:
         deadline = time.monotonic() + startup_timeout_seconds
         while time.monotonic() < deadline:
             if proc.poll() is not None:
+                exit_code = proc.poll()
+                err_tail = self._read_last_stderr_line(log_path)
                 self.stop()
-                raise DomainError("El proceso local llama-server termino inesperadamente al iniciar.")
+                detail = f" ({err_tail})" if err_tail else ""
+                logger.error("llama-server fallo al iniciar (exit=%s)%s", exit_code, detail)
+                raise DomainError(
+                    f"El proceso local llama-server termino inesperadamente al iniciar{detail}."
+                )
             if self._health_checker(health_url):
                 self.touch_activity(idle_shutdown_seconds)
                 return f"http://127.0.0.1:{port}/v1", spec.model_id
@@ -334,6 +370,17 @@ class LocalLlamaSidecarManager:
 
         self.stop()
         raise DomainError("Tiempo de espera agotado esperando la inicializacion del motor IA local.")
+
+    @staticmethod
+    def _read_last_stderr_line(log_path: Path) -> str:
+        try:
+            if not log_path.exists():
+                return ""
+            raw = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            non_empty = [ln.strip() for ln in raw if ln.strip()]
+            return non_empty[-1][:240] if non_empty else ""
+        except Exception:
+            return ""
 
     @staticmethod
     def _default_health_check(url: str) -> bool:

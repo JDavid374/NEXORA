@@ -1829,13 +1829,22 @@ El desarrollo se organiza en **9 fases secuenciales (Fase 0 a Fase 8)** siguiend
 - **Complejidad:** Media-Alta.
 
 ### Fase 8 — Consolidación, QA integral, seguridad y distribución instalable *(Post-MVP v1.4)*
-- **Objetivo:** Asegurar calidad de producción, rendimiento, endurecimiento de seguridad y distribución instalable en Windows (con guía reproducible para macOS/Linux).
-- **Alcance:** Pruebas integrales de aceptación, rendimiento, estrés y recuperación ante fallos; auditoría de seguridad y privacidad; empaquetado con PyInstaller (`onedir`) excluyendo `PySide6_WebEngine` + instalador Windows Inno Setup; paquete de cumplimiento LGPLv3 y licencias de terceros; validación de actualización sin sobrescribir `nexora_config.json` ni `nexora.db`; documentación final de usuario y mantenimiento.
-- **Tareas clave:** Ejecutar perfilado de arranque y memoria; crear `NEXORA.spec` y script Inno Setup; probar instalación limpia y actualización v1.4→v1.4.1 en máquina Windows limpia; completar checklist Definition of Done.
+- **Objetivo:** Asegurar calidad de producción, rendimiento, endurecimiento de seguridad, sistema de auto-actualización desde GitHub Releases y distribución instalable en Windows con experiencia visual propia de NEXORA (con guía reproducible para macOS/Linux).
+- **Alcance:**
+  - Pruebas integrales de aceptación, rendimiento, estrés y recuperación ante fallos; auditoría de seguridad y privacidad; empaquetado con PyInstaller (`onedir`) excluyendo `PySide6_WebEngine` + instalador Windows Inno Setup (ejecutable en modo silencioso `/VERYSILENT` detrás de la UI propia de NEXORA); paquete de cumplimiento LGPLv3 y licencias de terceros; documentación final de usuario y mantenimiento.
+  - **Auto-actualización desde GitHub Releases (`GET https://api.github.com/repos/JDavid374/NEXORA/releases/latest`):**
+    - Comparación de versión instalada (`nexora.__version__`) contra `tag_name` del último Release público, descargando `NEXORA-Setup.exe` y verificando su integridad `SHA-256` contra `SHA256SUMS.txt`.
+    - En `nexora_config.json`, sección `updates`: únicamente `auto_check_enabled: true` (switch visible en *Configuración*), mientras que `check_interval_days: 7`, `last_check_utc` y `skipped_version` son **campos internos no editables desde la UI**.
+    - Comprobación en el arranque (durante el Splash, con timeout corto de 2.5–3 s para no bloquear nunca el inicio offline), revisión periódica cada **7 días** y botón manual **"Buscar actualizaciones"** en *Configuración*. Si existe nueva versión en el arranque, se pausa la carga de la ventana principal y se ofrece actualizar antes de iniciar la app.
+  - **UI propia compartida para Instalador y Updater (`NEXORA-Updater.exe` / wrapper de instalación):**
+    - Diseño moderno dividido en dos paneles con **separador diagonal** (de abajo hacia arriba): logotipo e identidad de NEXORA a la izquierda, **carrusel en bucle de capturas de la app** con frases descriptivas por módulo (Horario, Calendario, Tasks, Intelligence) a la derecha, y **barra de progreso** en la franja inferior.
+    - Lectura automática del tema configurado (o del tema del sistema Windows `AppsUseLightTheme` en la primera instalación) antes de cargar la ventana, cargando colores e imágenes desde carpetas separadas (`light/` y `dark/`).
+    - Cierre limpio de `NEXORA.exe` antes de aplicar el parche silencioso y relanzamiento automático al finalizar, conservando 100% intactos `nexora_config.json`, `nexora.db` y credenciales de `keyring`.
+- **Tareas clave:** Ejecutar perfilado de arranque y memoria; crear `NEXORA.spec`, script Inno Setup y la UI compartida Instalador/Updater; implementar servicio de verificación y descarga `SHA-256` desde GitHub Releases; probar instalación limpia y actualización v1.4→v1.4.1 en máquina Windows limpia; completar checklist Definition of Done.
 - **Dependencias:** Fases 0 a 7.
 - **Orden:** 9.º (cierre de release).
-- **Entregables:** Instalador Windows firmado/verificado (`NEXORA-Setup.exe`), reporte de pruebas y cobertura, manifiesto de licencias y documentación operativa.
-- **Criterios de aceptación:** Instalación y ejecución exitosas en Windows sin Python preinstalado; actualizar versión conserva 100% de `nexora_config.json`, `nexora.db` y credenciales de `keyring`; arranque < 2.5 s; cero fallos críticos/altos abiertos.
+- **Entregables:** Instalador Windows (`NEXORA-Setup.exe`) + `NEXORA-Updater.exe` con UI carrusel claro/oscuro, `SHA256SUMS.txt`, reporte de pruebas y cobertura, manifiesto de licencias y documentación operativa.
+- **Criterios de aceptación:** Instalación y ejecución exitosas en Windows sin Python preinstalado; detección de nueva versión contra GitHub Releases con verificación `SHA-256`; actualización conservando 100% de `nexora_config.json`, `nexora.db` y credenciales de `keyring`; arranque < 2.5 s (sin bloqueo offline); cero fallos críticos/altos abiertos.
 - **Riesgos:** Plugins faltantes de Qt Quick/QML o fuentes omitidas en el bundle; falsos positivos de antivirus Windows Defender en ejecutables sin firma digital comercial (mitigado documentando proceso y build reproducible).
 - **Complejidad:** Media.
 

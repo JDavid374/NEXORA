@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from nexora.application.ports.ai_provider_port import (
@@ -432,7 +433,7 @@ class IntelligenceAIService:
                 api_key="",
                 verify_path="/models",
                 temperature=cfg.temperature,
-                timeout_seconds=45.0,
+                timeout_seconds=120.0,
             )
 
         preset = resolve_cloud_preset(cfg.cloud_provider)
@@ -459,6 +460,16 @@ class IntelligenceAIService:
             temperature=cfg.temperature,
             timeout_seconds=30.0,
         )
+
+    @contextmanager
+    def _sidecar_request_scope(self, call_cfg: AIProviderCallConfig) -> Iterator[None]:
+        if call_cfg.mode == AIMode.LOCAL_SIDECAR:
+            with self._local_sidecar.active_request(
+                self.intelligence_config.local_idle_shutdown_seconds
+            ):
+                yield
+        else:
+            yield
 
     def _record_usage_and_touch(
         self,
@@ -513,20 +524,22 @@ class IntelligenceAIService:
                 "minutos reales requiere completarla con calidad, su complejidad (baja, media o alta) "
                 "y en cuántas jornadas sugeridas conviene dividirla. No inventes fechas ni horas de calendario."
             )
+            att_budget = 2200 if call_cfg.mode == AIMode.LOCAL_SIDECAR else 4500
             user_prompt = (
                 f"Actividad: {nombre}\n"
                 f"Categoria: {categoria.value}\n"
                 f"Notas/Descripcion: {descripcion or 'N/A'}\n"
                 f"Objetivos: {objetivos or 'N/A'}\n"
-                f"Extracto condensado de documento adjunto: {texto_adjunto[:4500] or 'N/A'}"
+                f"Extracto condensado de documento adjunto: {texto_adjunto[:att_budget] or 'N/A'}"
             )
-            parsed, usage = self._provider.chat_structured(
-                call_cfg,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                response_schema=AIWorkloadEstimateSchema,
-                max_tokens=320,
-            )
+            with self._sidecar_request_scope(call_cfg):
+                parsed, usage = self._provider.chat_structured(
+                    call_cfg,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    response_schema=AIWorkloadEstimateSchema,
+                    max_tokens=320,
+                )
             self._record_usage_and_touch(
                 call_cfg,
                 "estimate_workload",
@@ -580,7 +593,8 @@ class IntelligenceAIService:
             system_prompt = self._compose_system_prompt(
                 "Descompón la actividad universitaria en etapas claras (metodología SIGA), "
                 "jornadas de trabajo con duración estimada realista en minutos (entre 30 y 180 min "
-                "por jornada) e instrucciones accionables concretas. NO asignes fechas ni horarios "
+                "por jornada) e instrucciones accionables concretas (máximo 4 etapas, 1-2 jornadas "
+                "por etapa y 2-4 instrucciones breves por jornada). NO asignes fechas ni horarios "
                 "de calendario: el motor determinista de NEXORA distribuirá los bloques horarios."
             )
             est_hint = (
@@ -588,21 +602,23 @@ class IntelligenceAIService:
                 if tiempo_estimado_min and tiempo_estimado_min > 0
                 else "No especificado; calcula la carga academica real en minutos."
             )
+            att_budget = 2200 if call_cfg.mode == AIMode.LOCAL_SIDECAR else 4500
             user_prompt = (
                 f"Actividad: {nombre}\n"
                 f"Categoria: {categoria.value}\n"
                 f"Tiempo estimado inicial: {est_hint}\n"
                 f"Notas/Descripcion: {descripcion or 'N/A'}\n"
                 f"Objetivos: {objetivos or 'N/A'}\n"
-                f"Contenido condensado de adjuntos: {texto_adjunto[:4500] or 'N/A'}"
+                f"Contenido condensado de adjuntos: {texto_adjunto[:att_budget] or 'N/A'}"
             )
-            parsed, usage = self._provider.chat_structured(
-                call_cfg,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                response_schema=AIPlanProposalSchema,
-                max_tokens=1100,
-            )
+            with self._sidecar_request_scope(call_cfg):
+                parsed, usage = self._provider.chat_structured(
+                    call_cfg,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    response_schema=AIPlanProposalSchema,
+                    max_tokens=1100,
+                )
             self._record_usage_and_touch(
                 call_cfg,
                 "generate_development_plan",
@@ -679,13 +695,14 @@ class IntelligenceAIService:
                 f"Minutos pendientes estimados: {minutos_pendientes}\n"
                 f"Jornadas pendientes:\n{pendientes_resumen[:2000]}"
             )
-            parsed, usage = self._provider.chat_structured(
-                call_cfg,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                response_schema=AIReplanSuggestionSchema,
-                max_tokens=420,
-            )
+            with self._sidecar_request_scope(call_cfg):
+                parsed, usage = self._provider.chat_structured(
+                    call_cfg,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    response_schema=AIReplanSuggestionSchema,
+                    max_tokens=420,
+                )
             self._record_usage_and_touch(
                 call_cfg,
                 "reorganize_development_plan",
@@ -728,13 +745,14 @@ class IntelligenceAIService:
                 f"- clave_dedup: {r.clave_dedup} | titulo: {r.titulo} | explicacion: {r.explicacion} | accion: {r.accion_sugerida}"
                 for r in top_items
             ]
-            parsed, usage = self._provider.chat_structured(
-                call_cfg,
-                system_prompt=system_prompt,
-                user_prompt="\n".join(lines),
-                response_schema=AIRecommendationRewriteBatchSchema,
-                max_tokens=650,
-            )
+            with self._sidecar_request_scope(call_cfg):
+                parsed, usage = self._provider.chat_structured(
+                    call_cfg,
+                    system_prompt=system_prompt,
+                    user_prompt="\n".join(lines),
+                    response_schema=AIRecommendationRewriteBatchSchema,
+                    max_tokens=650,
+                )
             self._record_usage_and_touch(
                 call_cfg,
                 "enrich_recommendations",

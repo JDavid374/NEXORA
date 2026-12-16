@@ -248,11 +248,26 @@ class OpenAICompatibleAIProvider:
 
         url = f"{base_url}/chat/completions"
         headers = _build_headers(config)
-        schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+        schema_dict = response_schema.model_json_schema()
+        schema_json = json.dumps(schema_dict, ensure_ascii=False)
         enriched_system = (
             f"{system_prompt.strip()}\n\n"
             "Responde EXCLUSIVAMENTE con un objeto JSON valido sin texto adicional ni markdown, "
             f"cumpliendo exactamente este esquema JSON:\n{schema_json}"
+        )
+        # En llama-server local, json_schema activa la gramatica GBNF nativa para garantizar
+        # JSON estructuralmente valido incluso en modelos cuantizados pequenos (0.5B/1.5B).
+        initial_response_format: dict[str, Any] = (
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": response_schema.__name__,
+                    "strict": True,
+                    "schema": schema_dict,
+                },
+            }
+            if config.mode == AIMode.LOCAL_SIDECAR
+            else {"type": "json_object"}
         )
         body: dict[str, Any] = {
             "model": config.model,
@@ -262,12 +277,15 @@ class OpenAICompatibleAIProvider:
                 {"role": "system", "content": enriched_system},
                 {"role": "user", "content": user_prompt},
             ],
-            "response_format": {"type": "json_object"},
+            "response_format": initial_response_format,
         }
 
         try:
             with self._create_client(config.timeout_seconds) as client:
                 response = client.post(url, headers=headers, json=body)
+                if response.status_code == 400 and initial_response_format.get("type") == "json_schema":
+                    body["response_format"] = {"type": "json_object"}
+                    response = client.post(url, headers=headers, json=body)
                 # Algunos endpoints compatibles no aceptan response_format; reintentamos sin el campo.
                 if response.status_code == 400 and "response_format" in response.text.lower():
                     body.pop("response_format", None)
