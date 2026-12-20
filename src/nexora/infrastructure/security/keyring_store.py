@@ -6,6 +6,7 @@ import keyring
 from keyring.errors import KeyringError, PasswordDeleteError
 
 from nexora.domain.exceptions.errors import SecurityError
+from nexora.infrastructure.logging.logger_config import redact_secrets
 
 SERVICE_NAME = "NEXORA"
 
@@ -20,13 +21,18 @@ class KeyringCredentialStore:
         try:
             keyring.set_password(self._service_name, key, value)
         except KeyringError as exc:
-            raise SecurityError(f"No se pudo guardar credencial '{key}' en keyring: {exc}") from exc
+            safe_msg = redact_secrets(str(exc)).replace(value, "[REDACTED]") if value else redact_secrets(str(exc))
+            raise SecurityError(
+                f"No se pudo guardar credencial '{key}' en keyring: {safe_msg}"
+            ) from exc
 
     def get_secret(self, key: str) -> str | None:
         try:
             return keyring.get_password(self._service_name, key)
         except KeyringError as exc:
-            raise SecurityError(f"No se pudo leer credencial '{key}' desde keyring: {exc}") from exc
+            raise SecurityError(
+                f"No se pudo leer credencial '{key}' desde keyring: {redact_secrets(str(exc))}"
+            ) from exc
 
     def delete_secret(self, key: str) -> None:
         try:
@@ -35,7 +41,7 @@ class KeyringCredentialStore:
             return
         except KeyringError as exc:
             raise SecurityError(
-                f"No se pudo eliminar credencial '{key}' desde keyring: {exc}"
+                f"No se pudo eliminar credencial '{key}' desde keyring: {redact_secrets(str(exc))}"
             ) from exc
 
 

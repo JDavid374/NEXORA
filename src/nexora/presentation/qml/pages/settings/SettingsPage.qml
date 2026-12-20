@@ -10,6 +10,9 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
     property string pendingRestoreZipPath: ""
+    property string pendingDeleteModelProfile: ""
+    property string pendingDeleteApiKeyProviderId: ""
+    property string pendingDeleteApiKeyProviderLabel: ""
 
     ColumnLayout {
         width: page.availableWidth
@@ -653,7 +656,10 @@ ScrollView {
                                 visible: intelligenceVm.localModelInstalled
                                 text: "Eliminar modelo"
                                 variant: "danger"
-                                onClicked: intelligenceVm.deleteLocalModel(aiSettingsCard.selectedLocalProfile)
+                                onClicked: {
+                                    page.pendingDeleteModelProfile = aiSettingsCard.selectedLocalProfile
+                                    confirmDeleteLocalModelPopup.open()
+                                }
                             }
                         }
                     }
@@ -868,7 +874,11 @@ ScrollView {
                                 variant: "danger"
                                 onClicked: {
                                     var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
-                                    if (p) intelligenceVm.deleteCloudApiKey(p.id)
+                                    if (p) {
+                                        page.pendingDeleteApiKeyProviderId = p.id
+                                        page.pendingDeleteApiKeyProviderLabel = p.label
+                                        confirmDeleteApiKeyPopup.open()
+                                    }
                                 }
                             }
 
@@ -1272,6 +1282,126 @@ ScrollView {
                         var targetZip = page.pendingRestoreZipPath
                         confirmRestoreBackupPopup.close()
                         settingsVm.restoreBackupFromZip(targetZip)
+                    }
+                }
+            }
+        }
+    }
+
+    NexoraPopup {
+        id: confirmDeleteLocalModelPopup
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        padding: 24
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Confirmar eliminación de modelo local"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Se eliminará del disco el archivo GGUF del modelo local seleccionado (" + intelligenceVm.localModelLabel + "). Si IA Local estaba activa, NEXORA volverá al modo 100% determinista offline."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    onClicked: confirmDeleteLocalModelPopup.close()
+                }
+                NexoraButton {
+                    text: "Eliminar modelo"
+                    variant: "danger"
+                    onClicked: {
+                        var prof = page.pendingDeleteModelProfile
+                        confirmDeleteLocalModelPopup.close()
+                        intelligenceVm.deleteLocalModel(prof)
+                    }
+                }
+            }
+        }
+    }
+
+    NexoraPopup {
+        id: confirmDeleteApiKeyPopup
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        padding: 24
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Confirmar borrado de API Key"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Se eliminará permanentemente la API Key de «" + page.pendingDeleteApiKeyProviderLabel + "» del almacén seguro del sistema (Windows Credential Manager). Si era el proveedor activo, NEXORA volverá al modo determinista."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    onClicked: confirmDeleteApiKeyPopup.close()
+                }
+                NexoraButton {
+                    text: "Borrar API Key"
+                    variant: "danger"
+                    onClicked: {
+                        var pid = page.pendingDeleteApiKeyProviderId
+                        confirmDeleteApiKeyPopup.close()
+                        intelligenceVm.deleteCloudApiKey(pid)
                     }
                 }
             }

@@ -13,7 +13,10 @@ from nexora.application.use_cases.sync.manage_ics_subscriptions import (
     resolve_reminder_minutes,
 )
 from nexora.domain.enums.domain_enums import CalendarEventType, ScheduleStatus, TaskStatus
-from nexora.domain.services.rrule_expander import project_active_schedule_classes
+from nexora.domain.services.rrule_expander import (
+    expand_calendar_events,
+    project_active_schedule_classes,
+)
 
 
 class ExportIcsCalendarUseCase:
@@ -45,6 +48,16 @@ class ExportIcsCalendarUseCase:
             prefs = uow.sync_repo.list_notification_prefs()
             prefs_map = {(p.entidad_tipo.lower(), int(p.entidad_id)): p for p in prefs}
             persisted = uow.calendar_repo.list_events(include_superseded_plan_events=False)
+            in_window_event_ids = {
+                int(occ.source_event_id)
+                for occ in expand_calendar_events(
+                    persisted,
+                    window_start,
+                    window_end,
+                    timezone_name=cmd.timezone_name,
+                )
+                if occ.source_event_id is not None
+            }
 
             if cmd.include_classes:
                 schedules = uow.schedule_repo.list_schedules()
@@ -90,7 +103,7 @@ class ExportIcsCalendarUseCase:
                             classes_count += 1
 
             for ev in persisted:
-                if ev.id is None:
+                if ev.id is None or int(ev.id) not in in_window_event_ids:
                     continue
                 if ev.tipo_evento == CalendarEventType.SESION_TRABAJO and cmd.include_work_sessions:
                     rem = resolve_reminder_minutes(

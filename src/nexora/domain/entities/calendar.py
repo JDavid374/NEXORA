@@ -57,6 +57,19 @@ class CalendarOccurrence:
     is_virtual_class: bool = False
     referencia_entidad_id: int | None = None
     color_hex: str = "#2563EB"
+    original_inicio_local: datetime | None = None
+    original_fin_local: datetime | None = None
+    is_continuation_segment: bool = False
+
+    @property
+    def effective_inicio_local(self) -> datetime:
+        """Inicio real de la ocurrencia (preserva el inicio original en segmentos divididos por dia)."""
+        return self.original_inicio_local if self.original_inicio_local is not None else self.inicio_local
+
+    @property
+    def effective_fin_local(self) -> datetime:
+        """Fin real de la ocurrencia (preserva el fin original en segmentos divididos por dia)."""
+        return self.original_fin_local if self.original_fin_local is not None else self.fin_local
 
 
 @dataclass(frozen=True, slots=True)

@@ -541,6 +541,9 @@ def _split_occurrence_by_local_day(
                     is_virtual_class=is_virtual_class,
                     referencia_entidad_id=referencia_entidad_id,
                     color_hex=color_hex,
+                    original_inicio_local=start_local,
+                    original_fin_local=end_local,
+                    is_continuation_segment=cursor_day > start_local.date(),
                 )
             )
             cursor_day += timedelta(days=1)
@@ -576,6 +579,9 @@ def _split_occurrence_by_local_day(
                     is_virtual_class=is_virtual_class,
                     referencia_entidad_id=referencia_entidad_id,
                     color_hex=color_hex,
+                    original_inicio_local=start_local,
+                    original_fin_local=end_local,
+                    is_continuation_segment=cursor > start_local,
                 )
             )
         cursor = seg_end

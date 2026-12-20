@@ -16,7 +16,7 @@ from nexora.application.use_cases.calendar.query_calendar_availability import (
 from nexora.application.use_cases.tasks.manage_activities import ManageActivitiesUseCase
 from nexora.domain.enums.domain_enums import CalendarEventType, TaskStatus
 from nexora.infrastructure.configuration.schema import NexoraConfig
-from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
+from nexora.infrastructure.configuration.snapshots import build_daily_load_settings_snapshot
 
 logger = logging.getLogger("nexora.notifications.reminders")
 
@@ -93,22 +93,31 @@ class LocalReminderScheduler(QObject):
         today = now_local.date()
         lead_min = max(1, int(notif.reminder_lead_minutes))
         horizon = now_local + timedelta(minutes=lead_min)
+        horizon_day = horizon.date()
 
         due: list[ReminderAlert] = []
         settings = build_daily_load_settings_snapshot(cfg)
 
-        # 1. Clases, sesiones de trabajo y eventos personales/ICS de hoy
+        # 1. Clases, sesiones de trabajo y eventos personales/ICS en [today, horizon_day] (AUD4-F06 / AUD4-NEW-01)
         try:
-            cal_snap = self._query_calendar_uc.query_range(today, today, settings)
+            cal_snap = self._query_calendar_uc.query_range(today, horizon_day, settings)
+            seen_in_cycle: set[str] = set()
             for occ in cal_snap.occurrences:
-                if occ.todo_el_dia:
+                if (
+                    occ.todo_el_dia
+                    or occ.tipo_evento == CalendarEventType.ENTREGA
+                    or occ.is_continuation_segment
+                ):
                     continue
-                if not (now_local < occ.inicio_local <= horizon):
+                orig_start = occ.effective_inicio_local
+                orig_end = occ.effective_fin_local
+                if not (now_local < orig_start <= horizon):
                     continue
-                rem_key = f"occ:{occ.occurrence_key}:{occ.inicio_local.strftime('%Y%m%d%H%M')}"
-                if self._is_suppressed(rem_key, now_local):
+                rem_key = f"occ:{occ.occurrence_key}:{orig_start.strftime('%Y%m%d%H%M')}"
+                if rem_key in seen_in_cycle or self._is_suppressed(rem_key, now_local):
                     continue
-                mins_left = max(1, int(round((occ.inicio_local - now_local).total_seconds() / 60.0)))
+                seen_in_cycle.add(rem_key)
+                mins_left = max(1, int(round((orig_start - now_local).total_seconds() / 60.0)))
                 if occ.tipo_evento == CalendarEventType.CLASE:
                     ent_type = "clase"
                     prefix = "Próxima clase"
@@ -124,23 +133,26 @@ class LocalReminderScheduler(QObject):
                         reminder_key=rem_key,
                         title=f"{prefix} en {mins_left} min",
                         message=(
-                            f"{occ.titulo} ({occ.inicio_local.strftime('%H:%M')}–"
-                            f"{occ.fin_local.strftime('%H:%M')})"
+                            f"{occ.titulo} ({orig_start.strftime('%H:%M')}–"
+                            f"{orig_end.strftime('%H:%M')})"
                             + (f" · {occ.ubicacion_texto}" if occ.ubicacion_texto else "")
                         ),
                         entity_type=ent_type,
                         entity_id=ent_id,
-                        scheduled_at_iso=occ.inicio_local.isoformat(),
+                        scheduled_at_iso=orig_start.isoformat(),
                     )
                 )
         except Exception as exc:
             logger.debug("Error consultando calendario en LocalReminderScheduler: %s", exc)
 
-        # 2. Entregas de actividades de hoy con hora especifica dentro de la ventana de anticipacion
+        # 2. Entregas de actividades dentro de la ventana de anticipacion (incluyendo cruce de medianoche)
         try:
             activities = self._manage_activities_uc.list_activities()
             for act in activities:
-                if act.estado == TaskStatus.COMPLETED or act.fecha_entrega != today:
+                if act.estado == TaskStatus.COMPLETED or act.fecha_entrega not in (
+                    today,
+                    horizon_day,
+                ):
                     continue
                 if act.hora_entrega is None:
                     continue

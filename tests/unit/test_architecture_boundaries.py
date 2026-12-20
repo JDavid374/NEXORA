@@ -56,3 +56,17 @@ def test_application_has_zero_infrastructure_or_presentation_imports() -> None:
                 violations.append(f"{py_file}: {mod}")
 
     assert violations == [], f"Imports prohibidos en application/: {violations}"
+
+
+def test_infrastructure_has_zero_presentation_imports() -> None:
+    """Garantiza que Infrastructure nunca dependa de Presentation (AUD4-F03)."""
+    infra_root = Path(__file__).resolve().parents[2] / "src" / "nexora" / "infrastructure"
+    assert infra_root.exists()
+
+    violations: list[str] = []
+    for py_file in infra_root.rglob("*.py"):
+        for mod in _iter_imported_modules(py_file):
+            if mod == "nexora.presentation" or mod.startswith("nexora.presentation."):
+                violations.append(f"{py_file}: {mod}")
+
+    assert violations == [], f"Imports prohibidos en infrastructure/: {violations}"

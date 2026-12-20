@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select
@@ -267,6 +269,49 @@ class SyncRepository:
             ).limit(max(1, min(200, int(limit))))
         ).all()
         return [_orm_to_run(r) for r in rows]
+
+    def recover_abandoned_sync_runs(
+        self,
+        *,
+        reason_message: str,
+        exclude_run_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+        finished_at_utc: datetime | None = None,
+    ) -> list[RegistroSincronizacion]:
+        """Marca como `failed` ejecuciones huerfanas en estado `running` sin alterar historial valido."""
+        stmt = select(RegistroSincronizacionORM).where(
+            RegistroSincronizacionORM.estado == SyncRunStatus.RUNNING.value
+        )
+        excluded = [int(rid) for rid in exclude_run_ids if rid is not None]
+        if excluded:
+            stmt = stmt.where(RegistroSincronizacionORM.id.not_in(excluded))
+        if older_than_utc is not None:
+            stmt = stmt.where(RegistroSincronizacionORM.iniciado_at <= _to_utc(older_than_utc))
+
+        rows = self._session.scalars(stmt.order_by(RegistroSincronizacionORM.id.asc())).all()
+        if not rows:
+            return []
+
+        now_utc = _to_utc(finished_at_utc) or datetime.now(UTC)
+        clean_msg = reason_message.strip() or (
+            "Sincronización interrumpida por cierre inesperado antes de finalizar."
+        )
+        recovered: list[RegistroSincronizacion] = []
+        for row in rows:
+            try:
+                existing_errors = json.loads(row.detalle_errores_json or "[]")
+                if not isinstance(existing_errors, list):
+                    existing_errors = []
+            except json.JSONDecodeError:
+                existing_errors = []
+            if clean_msg not in existing_errors:
+                existing_errors.append(clean_msg)
+            row.estado = SyncRunStatus.FAILED.value
+            row.finalizado_at = now_utc
+            row.detalle_errores_json = json.dumps(existing_errors, ensure_ascii=False)
+            recovered.append(_orm_to_run(row))
+        self._session.flush()
+        return recovered
 
     # --- ConfiguracionNotificacion ---
 

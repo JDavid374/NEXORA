@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Protocol
 
 from nexora.domain.entities.calendar import CapacidadDiaria, EventoCalendario
@@ -445,7 +446,12 @@ class IntelligenceRepositoryPort(Protocol):
         total_tokens: int,
     ) -> int: ...
 
-    def get_monthly_token_usage(self, anio_mes: str) -> tuple[int, int]: ...
+    def get_monthly_token_usage(
+        self,
+        anio_mes: str,
+        *,
+        modo: str | None = None,
+    ) -> tuple[int, int]: ...
 
 
 class SyncRepositoryPort(Protocol):
@@ -487,6 +493,15 @@ class SyncRepositoryPort(Protocol):
         *,
         conexion_id: int | None = None,
         limit: int = 40,
+    ) -> list[RegistroSincronizacion]: ...
+
+    def recover_abandoned_sync_runs(
+        self,
+        *,
+        reason_message: str,
+        exclude_run_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+        finished_at_utc: datetime | None = None,
     ) -> list[RegistroSincronizacion]: ...
 
     def list_notification_prefs(self) -> list[ConfiguracionNotificacion]: ...

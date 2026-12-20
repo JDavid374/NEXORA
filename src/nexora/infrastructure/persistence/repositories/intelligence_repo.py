@@ -234,10 +234,17 @@ class IntelligenceRepository:
         self._session.flush()
         return row.id
 
-    def get_monthly_token_usage(self, anio_mes: str) -> tuple[int, int]:
+    def get_monthly_token_usage(
+        self,
+        anio_mes: str,
+        *,
+        modo: str | None = None,
+    ) -> tuple[int, int]:
         stmt = select(
             func.coalesce(func.sum(UsoTokensIAORM.total_tokens), 0),
             func.count(UsoTokensIAORM.id),
         ).where(UsoTokensIAORM.anio_mes == anio_mes[:7])
+        if modo is not None:
+            stmt = stmt.where(UsoTokensIAORM.modo == modo[:24])
         row = self._session.execute(stmt).one()
         return int(row[0] or 0), int(row[1] or 0)

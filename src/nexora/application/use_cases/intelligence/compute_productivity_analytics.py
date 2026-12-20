@@ -56,35 +56,66 @@ class ComputeProductivityAnalyticsUseCase:
         with self._uow_factory() as uow:
             activities = uow.tasks_repo.list_activities()
 
-        # Recopilar sesiones reales y planificadas en el rango desde versiones vigentes
+        # Recopilar sesiones reales y planificadas en el rango desde versiones vigentes (AUD4-F01)
         real_minutes_by_day: dict[date, int] = {}
         planned_minutes_by_day: dict[date, int] = {}
         sesiones_totales = 0
         sesiones_completadas = 0
         total_planned_min = 0
-        total_real_min = 0
 
         for act in activities:
-            total_real_min += max(0, act.tiempo_registrado_min)
             active_ver = act.plan.active_version if act.plan is not None else None
-            if active_ver is None:
-                continue
-            for jornada in active_ver.jornadas:
-                for ses in jornada.sesiones:
-                    if ses.estado == WorkSessionStatus.REPROGRAMADA:
-                        continue
-                    sesiones_totales += 1
-                    if ses.estado == WorkSessionStatus.COMPLETADA:
-                        sesiones_completadas += 1
-                    ses_day = ses.inicio_utc.astimezone(tz).date()
-                    if week_start <= ses_day <= week_end:
-                        planned_minutes_by_day[ses_day] = (
-                            planned_minutes_by_day.get(ses_day, 0) + max(0, ses.duracion_min)
-                        )
-                        real_minutes_by_day[ses_day] = (
-                            real_minutes_by_day.get(ses_day, 0) + max(0, ses.tiempo_real_min)
-                        )
-                        total_planned_min += max(0, ses.duracion_min)
+            if active_ver is not None:
+                for jornada in active_ver.jornadas:
+                    for ses in jornada.sesiones:
+                        if ses.estado == WorkSessionStatus.REPROGRAMADA:
+                            continue
+                        ses_day = ses.inicio_utc.astimezone(tz).date()
+                        if ses.es_registro_fuera_calendario:
+                            # Excluir registros fuera de calendario de sesiones planificadas/completadas,
+                            # pero contabilizar sus minutos reales si pertenecen a la semana evaluada.
+                            if week_start <= ses_day <= week_end:
+                                real_minutes_by_day[ses_day] = (
+                                    real_minutes_by_day.get(ses_day, 0)
+                                    + max(0, ses.tiempo_real_min)
+                                )
+                            continue
+
+                        sesiones_totales += 1
+                        if ses.estado == WorkSessionStatus.COMPLETADA:
+                            sesiones_completadas += 1
+                        if week_start <= ses_day <= week_end:
+                            planned_minutes_by_day[ses_day] = (
+                                planned_minutes_by_day.get(ses_day, 0) + max(0, ses.duracion_min)
+                            )
+                            real_minutes_by_day[ses_day] = (
+                                real_minutes_by_day.get(ses_day, 0) + max(0, ses.tiempo_real_min)
+                            )
+                            total_planned_min += max(0, ses.duracion_min)
+
+                    # Registros auditables fuera de calendario asociados a la jornada (sin sesion_id)
+                    for rlog in jornada.registros_tiempo:
+                        if rlog.sesion_id is not None or rlog.registrado_at is None:
+                            continue
+                        r_day = rlog.registrado_at.astimezone(tz).date()
+                        if week_start <= r_day <= week_end:
+                            real_minutes_by_day[r_day] = (
+                                real_minutes_by_day.get(r_day, 0) + max(0, rlog.minutos)
+                            )
+
+            # Registros globales en la actividad (jornada_id=None, p. ej. boton +30m) dentro de la semana
+            for rlog in act.registros_tiempo:
+                if rlog.jornada_id is not None or rlog.sesion_id is not None:
+                    continue
+                if rlog.registrado_at is None:
+                    continue
+                r_day = rlog.registrado_at.astimezone(tz).date()
+                if week_start <= r_day <= week_end:
+                    real_minutes_by_day[r_day] = (
+                        real_minutes_by_day.get(r_day, 0) + max(0, rlog.minutos)
+                    )
+
+        total_real_min = sum(real_minutes_by_day.values())
 
         class_minutes_week = sum(s.class_minutes for s in cal_snapshot.daily_summaries)
         daily_points: list[DailyProductivityPoint] = []

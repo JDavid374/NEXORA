@@ -49,6 +49,10 @@ def _validate_endpoint_url(base_url: str, mode: AIMode) -> str:
             "Las credenciales se envian exclusivamente en cabecera Authorization."
         )
     parsed = urlparse(cleaned)
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise AIProviderError(
+            "La URL base del proveedor de IA no puede contener credenciales incrustadas."
+        )
     host = (parsed.hostname or "").lower()
     is_loopback = host in {"127.0.0.1", "localhost", "::1"}
     if mode == AIMode.LOCAL_SIDECAR:
@@ -141,9 +145,9 @@ class OpenAICompatibleAIProvider:
                 ok=False,
                 mode=config.mode,
                 provider=config.provider_id,
-                endpoint_checked=config.base_url,
+                endpoint_checked=redact_secrets(config.base_url),
                 status_code=None,
-                message=str(exc),
+                message=redact_secrets(str(exc)),
             )
 
         if config.mode == AIMode.CLOUD and not config.api_key.strip():

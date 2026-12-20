@@ -103,6 +103,9 @@ class SimulationService:
         horario_id_override: int | None = None,
     ) -> ApplyWhatIfResult:
         """Aplica en SQLite el escenario aprobado explicitamente por el usuario."""
+        tz = ZoneInfo(settings.timezone_name)
+        today = request.reference_today or datetime.now(tz).date()
+
         if request.scenario_type == "swap_group":
             if self._edit_schedule_uc is None:
                 raise DomainError("EditScheduleUseCase no esta disponible para aplicar el cambio de grupo.")
@@ -143,6 +146,12 @@ class SimulationService:
         if request.scenario_type == "move_deadline":
             if self._manage_activities_uc is None or request.actividad_id is None or request.new_fecha_entrega is None:
                 raise DomainError("Faltan datos para aplicar el cambio de fecha de entrega.")
+            if request.new_fecha_entrega < today:
+                raise DomainError(
+                    "No se puede aplicar el escenario What-If: la nueva fecha de entrega "
+                    f"({request.new_fecha_entrega.isoformat()}) es anterior a la fecha actual "
+                    f"({today.isoformat()})."
+                )
             act = self._manage_activities_uc.get_activity(request.actividad_id)
             if act is None:
                 raise DomainError(f"No existe la actividad #{request.actividad_id}.")
@@ -170,6 +179,7 @@ class SimulationService:
                             f"Escenario What-If aprobado: fecha de entrega movida a "
                             f"{request.new_fecha_entrega.isoformat()}"
                         ),
+                        reference_today=today,
                     )
                 )
             return ApplyWhatIfResult(
@@ -185,6 +195,12 @@ class SimulationService:
         if request.scenario_type == "insert_hypothetical_activity":
             if self._manage_activities_uc is None or request.hypothetical_fecha_entrega is None:
                 raise DomainError("Faltan datos para crear la actividad simulada.")
+            if request.hypothetical_fecha_entrega < today:
+                raise DomainError(
+                    "No se puede aplicar el escenario What-If: la fecha de entrega hipotética "
+                    f"({request.hypothetical_fecha_entrega.isoformat()}) es anterior a la fecha actual "
+                    f"({today.isoformat()})."
+                )
             nombre = request.hypothetical_nombre.strip() or "Actividad simulada What-If"
             created = self._manage_activities_uc.create_activity(
                 CreateActivityCommand(
@@ -198,7 +214,11 @@ class SimulationService:
             )
             if self._generate_plan_uc is not None and created.id is not None:
                 self._generate_plan_uc.execute(
-                    GeneratePlanCommand(actividad_id=created.id, daily_load=settings)
+                    GeneratePlanCommand(
+                        actividad_id=created.id,
+                        daily_load=settings,
+                        reference_today=today,
+                    )
                 )
             return ApplyWhatIfResult(
                 applied=True,
@@ -414,7 +434,7 @@ class SimulationService:
             scenario_type=request.scenario_type,
             resumen=summary_msg,
             es_factible=feasible,
-            puede_aplicarse=True,
+            puede_aplicarse=request.hypothetical_fecha_entrega >= today,
             advertencias=warns,
             sesiones_programables_min=lb.scheduled_minutes,
             esfuerzo_sin_horario_min=lb.remaining_unscheduled_minutes,

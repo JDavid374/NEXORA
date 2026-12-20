@@ -7,15 +7,16 @@ from datetime import UTC, datetime
 
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.domain.entities.intelligence import AITokenUsageSnapshot
+from nexora.domain.enums.domain_enums import AIMode
 from nexora.domain.exceptions.errors import NexoraError as DomainError
 
 
 class TokenBudgetExceededError(DomainError):
-    """Se lanza cuando se alcanza el limite mensual configurado de tokens IA."""
+    """Se lanza cuando se alcanza el limite mensual configurado de tokens IA Cloud."""
 
 
 class TokenBudgetGuard:
-    """Verifica y registra el consumo mensual de tokens IA en SQLite."""
+    """Verifica y registra el consumo mensual de tokens IA Cloud en SQLite (AUD4-F04)."""
 
     def __init__(self, uow_factory: Callable[[], UnitOfWorkPort]) -> None:
         self._uow_factory = uow_factory
@@ -30,11 +31,13 @@ class TokenBudgetGuard:
         *,
         monthly_limit: int,
         year_month: str | None = None,
+        modo: str = AIMode.CLOUD.value,
     ) -> AITokenUsageSnapshot:
+        """Retorna el consumo mensual del presupuesto Cloud (sin mezclar telemetria local)."""
         ym = year_month or self.current_year_month()
         safe_limit = max(1, int(monthly_limit))
         with self._uow_factory() as uow:
-            used_tokens, calls = uow.intelligence_repo.get_monthly_token_usage(ym)
+            used_tokens, calls = uow.intelligence_repo.get_monthly_token_usage(ym, modo=modo)
         pct = round(min(100.0, (used_tokens / safe_limit) * 100.0), 1)
         return AITokenUsageSnapshot(
             anio_mes=ym,
@@ -45,18 +48,32 @@ class TokenBudgetGuard:
             llamadas_mes=calls,
         )
 
+    def get_local_telemetry(self, *, year_month: str | None = None) -> tuple[int, int]:
+        """Telemetria mensual independiente del sidecar local (tokens, llamadas; no afecta cuota Cloud)."""
+        ym = year_month or self.current_year_month()
+        with self._uow_factory() as uow:
+            return uow.intelligence_repo.get_monthly_token_usage(
+                ym,
+                modo=AIMode.LOCAL_SIDECAR.value,
+            )
+
     def assert_within_budget(
         self,
         *,
         monthly_limit: int,
         year_month: str | None = None,
     ) -> AITokenUsageSnapshot:
-        snapshot = self.get_snapshot(monthly_limit=monthly_limit, year_month=year_month)
+        snapshot = self.get_snapshot(
+            monthly_limit=monthly_limit,
+            year_month=year_month,
+            modo=AIMode.CLOUD.value,
+        )
         if snapshot.limite_alcanzado:
             raise TokenBudgetExceededError(
-                f"Se alcanzo el limite mensual de tokens IA ({snapshot.tokens_usados_mes:,} / "
+                f"Se alcanzo el limite mensual de tokens IA Cloud ({snapshot.tokens_usados_mes:,} / "
                 f"{snapshot.limite_mensual:,} en {snapshot.anio_mes}). "
-                "Puedes ampliar el limite en Configuracion > Inteligencia Artificial o continuar en modo determinista."
+                "Puedes ampliar el limite en Configuracion > Inteligencia Artificial, "
+                "usar IA Local o continuar en modo determinista."
             )
         return snapshot
 

@@ -329,10 +329,25 @@ class CalendarRepository:
         prefix = build_subscription_uid_prefix(sub_id)
         created = 0
         updated = 0
+        cancelled_deleted = 0
         keep_uids: list[str] = []
 
         ordered = sorted(events, key=lambda e: (e.parent_external_uid is not None,))
         master_id_by_uid: dict[str, int] = {}
+
+        # Precalcular EXDATEs efectivas por serie (EXDATE explicitas + fechas de overrides/cancelaciones)
+        # para garantizar idempotencia real y reconciliacion cuando se anaden o quitan excepciones.
+        effective_exdates_by_master: dict[str, set[date]] = {}
+        for ev in ordered:
+            raw_ext = (ev.external_uid or "").strip()
+            if not raw_ext:
+                continue
+            scoped_uid = build_subscription_external_uid(sub_id, raw_ext)
+            if ev.parent_external_uid is None and not ev.is_cancelled:
+                effective_exdates_by_master.setdefault(scoped_uid, set()).update(ev.exdates)
+            elif ev.parent_external_uid is not None and ev.recurrence_instance_date is not None:
+                sp = build_subscription_external_uid(sub_id, ev.parent_external_uid)
+                effective_exdates_by_master.setdefault(sp, set()).add(ev.recurrence_instance_date)
 
         for ev in ordered:
             raw_ext = (ev.external_uid or "").strip()
@@ -374,6 +389,8 @@ class CalendarRepository:
                             updated += 1
                 if existing is not None:
                     self._session.delete(existing)
+                    self._session.flush()
+                    cancelled_deleted += 1
                 continue
 
             self._validate_event(ev)
@@ -393,8 +410,9 @@ class CalendarRepository:
                     p_obj = self._session.get(EventoCalendarioORM, parent_row_id)
                     if p_obj is not None:
                         cur_ex = set(_parse_exdates(p_obj.exdates_json))
-                        cur_ex.add(ev.recurrence_instance_date)
-                        p_obj.exdates_json = _serialize_exdates(sorted(cur_ex))
+                        if ev.recurrence_instance_date not in cur_ex:
+                            cur_ex.add(ev.recurrence_instance_date)
+                            p_obj.exdates_json = _serialize_exdates(sorted(cur_ex))
 
             keep_uids.append(scoped_uid)
             new_title = ev.titulo.strip()[:220] or "Evento externo"
@@ -403,7 +421,11 @@ class CalendarRepository:
             new_s = _to_utc(ev.inicio_utc)
             new_e = _to_utc(ev.fin_utc)
             new_rrule = ev.recurrencia_rrule.strip() if ev.recurrencia_rrule else None
-            new_ex_json = _serialize_exdates(ev.exdates)
+            if scoped_parent_uid is None:
+                eff_ex = sorted(effective_exdates_by_master.get(scoped_uid, set(ev.exdates)))
+                new_ex_json = _serialize_exdates(eff_ex)
+            else:
+                new_ex_json = _serialize_exdates(ev.exdates)
             eff_color = color_hex.strip() or "#0E7490"
 
             if existing is None:
@@ -440,6 +462,7 @@ class CalendarRepository:
                     or bool(existing.todo_el_dia) != bool(ev.todo_el_dia)
                     or bool(existing.bloquea_disponibilidad) != bool(ev.bloquea_disponibilidad)
                     or existing.recurrencia_rrule != new_rrule
+                    or existing.exdates_json != new_ex_json
                     or existing.color_hex != eff_color
                     or existing.recurrencia_padre_id != parent_row_id
                 )
@@ -461,13 +484,13 @@ class CalendarRepository:
                 if scoped_parent_uid is None:
                     master_id_by_uid[scoped_uid] = int(existing.id)
 
-        deleted = self.delete_external_sync_events_by_prefix(
+        stale_deleted = self.delete_external_sync_events_by_prefix(
             prefix,
             keep_external_uids=keep_uids or None,
             usuario_id=uid,
         )
         self._session.flush()
-        return created, updated, deleted
+        return created, updated, stale_deleted + cancelled_deleted
 
     def list_events(
         self,

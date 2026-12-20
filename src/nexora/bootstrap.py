@@ -774,6 +774,15 @@ def build_app_container(
         ics_parser=ics_parser,
         event_bus=event_bus,
     )
+    try:
+        recovered_runs = sync_ics_subscriptions_uc.recover_abandoned_runs(startup=True)
+        if recovered_runs:
+            logger.warning(
+                "Recuperadas %d sincronización(es) abandonadas en estado 'running' tras cierre previo.",
+                len(recovered_runs),
+            )
+    except Exception as exc:
+        logger.warning("No se pudo ejecutar la recuperación inicial de corridas Sync: %s", exc)
     export_ics_uc = ExportIcsCalendarUseCase(
         uow_factory=_uow_factory,
         ics_exporter=ics_exporter,

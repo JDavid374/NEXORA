@@ -36,6 +36,7 @@ from nexora.domain.enums.domain_enums import (
     TaskCategory,
 )
 from nexora.domain.exceptions.errors import NexoraError as DomainError
+from nexora.domain.exceptions.errors import SecurityError
 from nexora.infrastructure.ai.local_sidecar_manager import (
     LocalLlamaSidecarManager,
     LocalSidecarStatus,
@@ -291,12 +292,20 @@ class IntelligenceAIService:
 
     def get_masked_cloud_api_key(self, provider: CloudAIProvider | None = None) -> str:
         target = provider or self.intelligence_config.cloud_provider
-        secret = self._credential_store.get_secret(cloud_api_key_credential_name(target))
+        try:
+            secret = self._credential_store.get_secret(cloud_api_key_credential_name(target))
+        except SecurityError as exc:
+            logger.warning("Error leyendo API Key desde keyring: %s", redact_secrets(str(exc)))
+            return "No disponible (error de keyring)"
         return mask_secret_preview(secret)
 
     def has_cloud_api_key(self, provider: CloudAIProvider | None = None) -> bool:
         target = provider or self.intelligence_config.cloud_provider
-        secret = self._credential_store.get_secret(cloud_api_key_credential_name(target))
+        try:
+            secret = self._credential_store.get_secret(cloud_api_key_credential_name(target))
+        except SecurityError as exc:
+            logger.warning("Error verificando API Key en keyring: %s", redact_secrets(str(exc)))
+            return False
         return bool(secret and secret.strip())
 
     def delete_cloud_api_key(self, provider: CloudAIProvider | None = None) -> bool:
@@ -305,6 +314,28 @@ class IntelligenceAIService:
         if self.mode == AIMode.CLOUD and self.intelligence_config.cloud_provider == target:
             self.set_mode_disabled()
         return True
+
+    def cleanup_unused_cloud_api_keys(
+        self,
+        *,
+        keep_provider: CloudAIProvider | None = None,
+    ) -> int:
+        """Elimina API Keys huerfanas/no utilizadas de proveedores inactivos en keyring."""
+        active = keep_provider if keep_provider is not None else (
+            self.intelligence_config.cloud_provider if self.mode == AIMode.CLOUD else None
+        )
+        removed = 0
+        for prov in CloudAIProvider:
+            if prov == active:
+                continue
+            key_name = cloud_api_key_credential_name(prov)
+            try:
+                if self._credential_store.get_secret(key_name):
+                    self._credential_store.delete_secret(key_name)
+                    removed += 1
+            except SecurityError as exc:
+                logger.warning("No se pudo limpiar credencial huerfana '%s': %s", key_name, redact_secrets(str(exc)))
+        return removed
 
     def save_and_test_cloud_connection(
         self,
@@ -320,7 +351,18 @@ class IntelligenceAIService:
         preset = resolve_cloud_preset(provider)
         key_name = cloud_api_key_credential_name(provider)
         entered_key = api_key_input.strip()
-        effective_key = entered_key or (self._credential_store.get_secret(key_name) or "").strip()
+        try:
+            stored_key = "" if entered_key else (self._credential_store.get_secret(key_name) or "").strip()
+        except SecurityError as exc:
+            return AIConnectionTestResult(
+                ok=False,
+                mode=AIMode.CLOUD,
+                provider=provider.value,
+                endpoint_checked=preset.base_url,
+                status_code=None,
+                message=f"No se pudo acceder al almacén seguro de credenciales (Keyring): {redact_secrets(str(exc))}",
+            )
+        effective_key = entered_key or stored_key
 
         base_url = custom_base_url.strip() if provider == CloudAIProvider.CUSTOM else preset.base_url
         effective_model = model_override.strip() or preset.default_model
@@ -350,7 +392,20 @@ class IntelligenceAIService:
             return result
 
         if entered_key:
-            self._credential_store.set_secret(key_name, entered_key)
+            try:
+                self._credential_store.set_secret(key_name, entered_key)
+            except SecurityError as exc:
+                return AIConnectionTestResult(
+                    ok=False,
+                    mode=AIMode.CLOUD,
+                    provider=provider.value,
+                    endpoint_checked=result.endpoint_checked,
+                    status_code=result.status_code,
+                    message=(
+                        "La conexión fue válida pero falló el guardado seguro en Keyring: "
+                        f"{redact_secrets(str(exc))}"
+                    ),
+                )
 
         current = self.intelligence_config
         new_mode = AIMode.CLOUD if activate else current.mode
@@ -409,9 +464,21 @@ class IntelligenceAIService:
         return f"{base}\n\nInstrucción específica de esta operación:\n{task_instruction.strip()}"
 
     def get_token_usage_snapshot(self) -> AITokenUsageSnapshot:
+        """Retorna el consumo mensual del presupuesto Cloud (separado de IA Local)."""
         return self._budget_guard.get_snapshot(
             monthly_limit=self.intelligence_config.monthly_token_limit
         )
+
+    def get_local_usage_telemetry(self) -> tuple[int, int]:
+        """Retorna (tokens, llamadas) del sidecar local este mes como telemetria independiente."""
+        return self._budget_guard.get_local_telemetry()
+
+    def _assert_budget_for_active_mode(self) -> None:
+        """Aplica el tope mensual exclusivamente a IA Cloud (AUD4-F04); IA Local nunca se bloquea."""
+        if self.mode == AIMode.CLOUD:
+            self._budget_guard.assert_within_budget(
+                monthly_limit=self.intelligence_config.monthly_token_limit
+            )
 
     # --- Construccion interna de llamada activa ---
 
@@ -515,9 +582,7 @@ class IntelligenceAIService:
             return fallback
 
         try:
-            self._budget_guard.assert_within_budget(
-                monthly_limit=self.intelligence_config.monthly_token_limit
-            )
+            self._assert_budget_for_active_mode()
             call_cfg = self._build_active_call_config()
             system_prompt = self._compose_system_prompt(
                 "Analiza la carga académica real de una actividad estudiantil y estima cuántos "
@@ -586,9 +651,7 @@ class IntelligenceAIService:
             return None, "IA desactivada; se aplico generacion determinista."
 
         try:
-            self._budget_guard.assert_within_budget(
-                monthly_limit=self.intelligence_config.monthly_token_limit
-            )
+            self._assert_budget_for_active_mode()
             call_cfg = self._build_active_call_config()
             system_prompt = self._compose_system_prompt(
                 "Descompón la actividad universitaria en etapas claras (metodología SIGA), "
@@ -680,9 +743,7 @@ class IntelligenceAIService:
         if not self.ai_enabled:
             return None, None
         try:
-            self._budget_guard.assert_within_budget(
-                monthly_limit=self.intelligence_config.monthly_token_limit
-            )
+            self._assert_budget_for_active_mode()
             call_cfg = self._build_active_call_config()
             system_prompt = self._compose_system_prompt(
                 "Analiza el estado de una actividad académica que se va a reorganizar y entrega un "
@@ -732,9 +793,7 @@ class IntelligenceAIService:
             return recommendations, None
         top_items = recommendations[:5]
         try:
-            self._budget_guard.assert_within_budget(
-                monthly_limit=self.intelligence_config.monthly_token_limit
-            )
+            self._assert_budget_for_active_mode()
             call_cfg = self._build_active_call_config()
             system_prompt = self._compose_system_prompt(
                 "Reescribe de forma clara, cercana y accionable estas recomendaciones académicas "

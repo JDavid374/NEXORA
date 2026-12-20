@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 from datetime import UTC, date, datetime, time
@@ -101,7 +102,7 @@ def test_alembic_migration_0011_to_0012_and_downgrade(tmp_path: Path) -> None:
     command.upgrade(cfg, "20261214_0010")
     command.upgrade(cfg, "20261216_0011")
 
-    with sqlite3.connect(db_file) as con:
+    with contextlib.closing(sqlite3.connect(db_file)) as con:
         tables_0011 = {
             r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
@@ -110,7 +111,7 @@ def test_alembic_migration_0011_to_0012_and_downgrade(tmp_path: Path) -> None:
         )
 
     command.upgrade(cfg, "head")
-    with sqlite3.connect(db_file) as con:
+    with contextlib.closing(sqlite3.connect(db_file)) as con:
         tables_head = {
             r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
@@ -127,7 +128,7 @@ def test_alembic_migration_0011_to_0012_and_downgrade(tmp_path: Path) -> None:
 
     # Downgrade a 0011 y re-upgrade a head sin perdida
     command.downgrade(cfg, "20261216_0011")
-    with sqlite3.connect(db_file) as con:
+    with contextlib.closing(sqlite3.connect(db_file)) as con:
         tables_back = {
             r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
@@ -425,16 +426,20 @@ def test_phase6_qml_sync_and_dashboard_zero_warnings() -> None:
             / "pages"
         )
 
-        # 1) SyncShellPage.qml — recorrer sus 4 pestañas y las 4 guías paso a paso por proveedor
+        # 1) SyncShellPage.qml — recorrer sus 4 pestañas, 4 proveedores y 4 guías de exportación (AUD4-O01)
         sync_comp = QQmlComponent(engine, QUrl.fromLocalFile(str(qml_root / "sync" / "SyncShellPage.qml")))
         assert not sync_comp.isError(), f"Errores QML SyncShellPage: {sync_comp.errorString()}"
         sync_obj = sync_comp.create()
         assert sync_obj is not None
         for guide_idx in (0, 1, 2, 3):
-            sync_obj.setProperty("selectedGuideProvider", guide_idx)
+            assert sync_obj.setProperty("selectedProviderIndex", guide_idx) is True
+            assert sync_obj.property("selectedProviderIndex") == guide_idx
+            assert sync_obj.setProperty("selectedExportGuideIndex", guide_idx) is True
+            assert sync_obj.property("selectedExportGuideIndex") == guide_idx
             app.processEvents()
         for tab_idx in (0, 1, 2, 3):
-            sync_obj.setProperty("currentTab", tab_idx)
+            assert sync_obj.setProperty("activeTab", tab_idx) is True
+            assert sync_obj.property("activeTab") == tab_idx
             app.processEvents()
         sync_obj.deleteLater()
         app.processEvents()

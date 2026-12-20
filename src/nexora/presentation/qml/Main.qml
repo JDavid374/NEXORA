@@ -156,7 +156,10 @@ Window {
         enabled: !exitDialog.isOpen
         onActivated: {
             var focused = rootWindow.activeFocusItem
-            if (focused && focused.hasOwnProperty("cursorPosition") && !focused.readOnly) {
+            if (focused && (
+                (focused.hasOwnProperty("cursorPosition") && !focused.readOnly)
+                || focused.hasOwnProperty("popup")
+            )) {
                 return
             }
             appShell.toggleAssisGoDrawer()

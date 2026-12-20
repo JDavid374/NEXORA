@@ -23,6 +23,9 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(1//[0-9A-Za-z_\-]{16,})\b"), "[REDACTED_REFRESH_TOKEN]"),
     (re.compile(r"(private-)[0-9A-Fa-f]{12,}", re.IGNORECASE), r"\1[REDACTED_ICAL]"),
     (re.compile(r"(/owa/calendar/)[^/\s]+(/[^/\s]+)?", re.IGNORECASE), r"\1[REDACTED_ICAL]"),
+    (re.compile(r"(/published/\d+/)[^/\s?#]+", re.IGNORECASE), r"\1[REDACTED_ICAL]"),
+    # Credenciales incrustadas en URLs (https://usuario:clave@host/...)
+    (re.compile(r"(https?://|webcals?://)([^/\s:@]+:[^/\s@]+@)", re.IGNORECASE), r"\1[REDACTED_CREDS]@"),
     # Parametros query string (?key=..., &access_token=...)
     (
         re.compile(

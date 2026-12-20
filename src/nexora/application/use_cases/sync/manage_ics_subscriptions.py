@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from nexora.application.dto.sync_dto import (
     AddIcsSubscriptionCommand,
@@ -24,7 +25,7 @@ from nexora.domain.enums.domain_enums import (
     NotificationChannel,
     SyncConnectionStatus,
 )
-from nexora.domain.exceptions.errors import DomainValidationError, PersistenceError
+from nexora.domain.exceptions.errors import DomainValidationError, PersistenceError, SecurityError
 from nexora.domain.services.sync_idempotency import (
     build_subscription_uid_prefix,
     detect_ics_provider_from_url,
@@ -53,6 +54,20 @@ class ManageIcsSubscriptionsUseCase:
     def load_subscription_url(self, sub: SuscripcionCalendario) -> str | None:
         raw = self._credential_store.get_secret(sub.keyring_ref_id)
         return raw.strip() if raw and raw.strip() else None
+
+    def cleanup_orphaned_credentials(self, candidate_keyring_refs: Sequence[str]) -> int:
+        """Elimina del Keyring referencias `sync.ics.url.*` que ya no pertenecen a ninguna suscripcion."""
+        with self._uow_factory() as uow:
+            active_refs = {s.keyring_ref_id for s in uow.sync_repo.list_subscriptions()}
+        removed = 0
+        for ref in candidate_keyring_refs:
+            clean = ref.strip()
+            if not clean or clean in active_refs:
+                continue
+            with contextlib.suppress(SecurityError):
+                self._credential_store.delete_secret(clean)
+                removed += 1
+        return removed
 
     def add_subscription(self, cmd: AddIcsSubscriptionCommand) -> SuscripcionCalendario:
         normalized_url = normalize_ics_subscription_url(cmd.url)
@@ -83,7 +98,8 @@ class ManageIcsSubscriptionsUseCase:
                 )
                 uow.commit()
         except Exception:
-            self._credential_store.delete_secret(keyring_ref)
+            with contextlib.suppress(SecurityError):
+                self._credential_store.delete_secret(keyring_ref)
             raise
 
         self._event_bus.publish(
@@ -173,8 +189,9 @@ class ManageIcsSubscriptionsUseCase:
             deleted = uow.sync_repo.delete_subscription(existing.id)
             uow.commit()
 
-        # Eliminar siempre la URL secreta del almacen seguro
-        self._credential_store.delete_secret(existing.keyring_ref_id)
+        # Eliminar siempre la URL secreta del almacen seguro sin romper el borrado ya confirmado
+        with contextlib.suppress(SecurityError):
+            self._credential_store.delete_secret(existing.keyring_ref_id)
 
         self._event_bus.publish(
             DomainEvent(

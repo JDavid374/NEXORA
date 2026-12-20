@@ -13,7 +13,6 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from nexora.application.dto.calendar_dto import (
     CancelOccurrenceCommand,
     CreateCalendarEventCommand,
-    DailyLoadSettingsSnapshot,
     ImportIcsCommand,
     ImportIcsResult,
     RescheduleOccurrenceCommand,
@@ -33,6 +32,9 @@ from nexora.application.use_cases.calendar.query_calendar_availability import (
 from nexora.domain.entities.calendar import CalendarOccurrence, DailyAvailabilitySummary
 from nexora.domain.enums.domain_enums import CalendarEventType, NotificationLevel
 from nexora.infrastructure.configuration.schema import NexoraConfig
+from nexora.infrastructure.configuration.snapshots import (
+    build_daily_load_settings_snapshot as build_daily_load_settings_snapshot,
+)
 from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
 from nexora.presentation.qt_event_bridge import QtEventBusBridge
 from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
@@ -84,27 +86,6 @@ _EVENT_TYPE_LABELS = {
     CalendarEventType.ENTREGA: "Entrega",
     CalendarEventType.EXTERNO_SYNC: "Sync",
 }
-
-
-def build_daily_load_settings_snapshot(config: NexoraConfig) -> DailyLoadSettingsSnapshot:
-    """Convierte NexoraConfig en una instantanea pura para los casos de uso de Fase 3."""
-    return DailyLoadSettingsSnapshot(
-        max_daily_work_hours=float(config.daily_load.max_daily_work_hours),
-        max_daily_sessions=int(config.daily_load.max_daily_sessions),
-        min_session_minutes=int(config.daily_load.min_session_minutes),
-        max_session_minutes=int(config.daily_load.max_session_minutes),
-        break_between_sessions_minutes=int(config.daily_load.break_between_sessions_minutes),
-        max_consecutive_sessions=int(config.daily_load.max_consecutive_sessions),
-        reserved_free_buffer_minutes=int(config.daily_load.reserved_free_buffer_minutes),
-        rest_days=tuple(config.planner.rest_days),
-        preferred_study_windows=tuple(
-            (w.start, w.end) for w in config.daily_load.preferred_study_windows
-        ),
-        day_start_hhmm="06:00",
-        day_end_hhmm="22:00",
-        timezone_name=config.locale.timezone,
-        include_external_sync=True,
-    )
 
 
 def _parse_hhmm(hhmm: str) -> time:

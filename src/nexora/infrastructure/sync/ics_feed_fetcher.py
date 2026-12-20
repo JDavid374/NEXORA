@@ -1,47 +1,116 @@
 """Cliente HTTP endurecido sobre `httpx` para descargar suscripciones iCalendar (.ics) HTTPS.
 
-Garantias de seguridad y resiliencia:
-- Exige HTTPS (normaliza `webcal://` -> `https://`) y bloquea hosts locales/IPs privadas.
-- Sigue hasta 3 redirecciones validando cada destino HTTPS (anti-downgrade y anti-SSRF).
+Garantias de seguridad y resiliencia (H-02):
+- Exige HTTPS (normaliza `webcal://` -> `https://`), rechaza credenciales incrustadas y hosts locales/privados.
+- Resuelve DNS en cada salto (URL inicial y cada redireccion) y valida que TODAS las IPs resueltas
+  sean estrictamente publicas y globales (bloquea loopback, privadas, link-local, CGNAT y reservadas).
+- Protege contra DNS rebinding fijando la conexion TCP directamente a la IP publica validada
+  mediante `_PinnedDnsSyncBackend` sobre `httpcore.SyncBackend`, conservando SNI/TLS del dominio original.
+- Sigue hasta 3 redirecciones validando esquema, credenciales y DNS en cada salto.
 - Soporta cache condicional (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`).
 - Aplica limite de tamano (15 MB), timeout (20 s) y backoff exponencial con jitter en 429/5xx.
-- Detecta paginas HTML de inicio de sesion y devuelve un mensaje claro sin exponer la URL secreta.
+- Detecta paginas HTML de inicio de sesion y nunca expone URLs secretas en logs ni excepciones.
 """
 
 from __future__ import annotations
 
 import logging
 import random
+import socket
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 
 from nexora.domain.entities.sync import IcsFetchResult
 from nexora.domain.exceptions.errors import (
     DomainValidationError,
+    SecurityError,
     SyncError,
     SyncNetworkUncertainError,
     SyncNotFoundError,
     SyncRateLimitError,
 )
-from nexora.domain.services.sync_idempotency import mask_ics_url, normalize_ics_subscription_url
+from nexora.domain.services.sync_idempotency import (
+    mask_ics_url,
+    normalize_ics_subscription_url,
+    validate_public_ip,
+)
 from nexora.infrastructure.logging.logger_config import redact_secrets
 
 logger = logging.getLogger("nexora.sync.ics_fetcher")
 
 DEFAULT_MAX_ICS_BYTES = 15 * 1024 * 1024  # 15 MB
 
+DnsResolverFn = Callable[[str, int], list[str]]
+
+
+def _default_dns_resolver(host: str, port: int) -> list[str]:
+    """Resuelve registros A/AAAA del host usando el resolver del sistema operativo."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips: list[str] = []
+    seen: set[str] = set()
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        ip_raw = str(sockaddr[0])
+        if ip_raw not in seen:
+            seen.add(ip_raw)
+            ips.append(ip_raw)
+    return ips
+
+
+class _PinnedDnsSyncBackend(httpcore.SyncBackend):
+    """Backend TCP anti-DNS-rebinding: conecta exclusivamente a la IP publica previamente validada."""
+
+    def __init__(self, pinned_ips_by_host: dict[str, str]) -> None:
+        super().__init__()
+        self._pinned_ips = pinned_ips_by_host
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.NetworkStream:
+        key = host.strip().lower().rstrip(".")
+        pinned_ip = self._pinned_ips.get(key)
+        if not pinned_ip:
+            raise DomainValidationError(
+                "Conexión bloqueada por seguridad: host sin validación DNS anti-SSRF previa."
+            )
+        # Defensa en profundidad: re-validar la IP antes de abrir el socket TCP
+        validate_public_ip(pinned_ip)
+        return super().connect_tcp(
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.NetworkStream:
+        raise DomainValidationError(
+            "Conexión bloqueada por seguridad: los sockets Unix locales no están permitidos en Sync."
+        )
+
 
 class HttpxIcsFeedFetcher:
-    """Implementa `IcsFeedFetcherPort` descargando feeds `.ics` con `httpx`."""
+    """Implementa `IcsFeedFetcherPort` descargando feeds `.ics` con proteccion anti-SSRF y DNS rebinding."""
 
     def __init__(
         self,
         *,
         transport: httpx.BaseTransport | None = None,
+        dns_resolver: DnsResolverFn | None = None,
         timeout_seconds: float = 20.0,
         max_bytes: int = DEFAULT_MAX_ICS_BYTES,
         max_retries: int = 3,
@@ -49,20 +118,68 @@ class HttpxIcsFeedFetcher:
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._transport = transport
+        self._dns_resolver: DnsResolverFn = dns_resolver or _default_dns_resolver
         self._timeout = float(timeout_seconds)
         self._max_bytes = max(1024, int(max_bytes))
         self._max_retries = max(1, int(max_retries))
         self._max_redirects = max(0, int(max_redirects))
         self._sleep = sleep_fn
 
-    def _create_client(self) -> httpx.Client:
+    def _create_client(self, pinned_ips: dict[str, str]) -> httpx.Client:
         kwargs: dict[str, Any] = {
             "timeout": httpx.Timeout(self._timeout, connect=min(10.0, self._timeout)),
             "follow_redirects": False,
+            # Impedir que variables de entorno (HTTPS_PROXY / ALL_PROXY / .netrc) eludan el backend fijado
+            "trust_env": False,
         }
         if self._transport is not None:
             kwargs["transport"] = self._transport
+        else:
+            transport = httpx.HTTPTransport()
+            # Fijar backend anti-DNS-rebinding en el pool subyacente de httpcore (fail-closed — AUD4-R02)
+            pool = getattr(transport, "_pool", None)
+            if pool is None or not hasattr(pool, "_network_backend"):
+                transport.close()
+                raise SecurityError(
+                    "No se pudo activar la protección anti-DNS-rebinding sobre el transporte HTTP "
+                    "(atributo interno de httpcore no disponible en esta versión)."
+                )
+            pool._network_backend = _PinnedDnsSyncBackend(pinned_ips)
+            kwargs["transport"] = transport
         return httpx.Client(**kwargs)
+
+    def _resolve_and_pin_host(
+        self,
+        url: str,
+        masked_url: str,
+        pinned_ips: dict[str, str],
+    ) -> str:
+        """Resuelve DNS del destino, valida todas las IPs como publicas y fija la IP elegida."""
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        port = parsed.port or 443
+
+        try:
+            resolved_ips = self._dns_resolver(host, port)
+        except OSError as exc:
+            logger.warning("Error resolviendo DNS para %s: %s", masked_url, redact_secrets(str(exc)))
+            raise SyncNetworkUncertainError(
+                f"No se pudo resolver el dominio de {masked_url} (error de DNS o sin conexión)."
+            ) from exc
+
+        if not resolved_ips:
+            raise SyncNetworkUncertainError(
+                f"El dominio de {masked_url} no devolvió direcciones IP válidas."
+            )
+
+        validated: list[str] = []
+        for raw_ip in resolved_ips:
+            valid_ip = validate_public_ip(raw_ip)
+            validated.append(str(valid_ip))
+
+        chosen = validated[0]
+        pinned_ips[host] = chosen
+        return chosen
 
     def _compute_backoff(self, attempt: int, retry_after: str | None) -> float:
         if retry_after:
@@ -93,15 +210,22 @@ class HttpxIcsFeedFetcher:
         if last_modified and last_modified.strip():
             headers["If-Modified-Since"] = last_modified.strip()
 
-        with self._create_client() as client:
-            for _redirect_step in range(self._max_redirects + 1):
-                response_data = self._fetch_single_with_retries(client, current_url, masked, headers)
-                if isinstance(response_data, str):
-                    # Redireccion validada a nueva URL HTTPS
-                    next_url = urljoin(current_url, response_data)
-                    current_url = normalize_ics_subscription_url(next_url)
-                    continue
-                return response_data
+        # Cada salto (URL inicial y cada redireccion) usa su propio cliente y mapa de IP fijada,
+        # impidiendo reutilizar conexiones previas o entradas DNS obsoletas entre redirecciones.
+        for _redirect_step in range(self._max_redirects + 1):
+            hop_masked = mask_ics_url(current_url)
+            hop_pinned_ips: dict[str, str] = {}
+            self._resolve_and_pin_host(current_url, hop_masked, hop_pinned_ips)
+            with self._create_client(hop_pinned_ips) as client:
+                response_data = self._fetch_single_with_retries(
+                    client, current_url, hop_masked, headers
+                )
+            if isinstance(response_data, str):
+                # Redireccion: validar esquema HTTPS, sin credenciales y DNS publico en el nuevo salto
+                next_url = urljoin(current_url, response_data)
+                current_url = normalize_ics_subscription_url(next_url)
+                continue
+            return response_data
 
         raise SyncError(
             f"El servidor de calendario ({masked}) realizó demasiadas redirecciones.",
@@ -207,7 +331,7 @@ class HttpxIcsFeedFetcher:
                 if attempt + 1 < self._max_retries:
                     self._sleep(self._compute_backoff(attempt, None))
                     continue
-                safe = redact_secrets(str(exc))
+                safe = redact_secrets(str(exc)).replace(url, masked_url)
                 logger.warning("Error de red descargando %s: %s", masked_url, safe)
                 raise SyncNetworkUncertainError(
                     f"No se pudo conectar con {masked_url} (error de red o timeout)."

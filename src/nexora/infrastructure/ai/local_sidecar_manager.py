@@ -47,30 +47,31 @@ class LocalModelSpec:
 
 
 # Catalogo oficial Qwen 2.5 Instruct cuantizado Q4_K_M (CPU x64, huella minima de RAM/disco)
+# Digests SHA-256 verificados desde el API oficial LFS de Hugging Face (AUD4-R01).
 LOCAL_MODEL_CATALOG: dict[LocalRamProfile, LocalModelSpec] = {
     LocalRamProfile.ECO: LocalModelSpec(
         profile=LocalRamProfile.ECO,
-        display_name="Qwen 2.5 0.5B Instruct (Q4_K_M · Eco ~397 MB)",
+        display_name="Qwen 2.5 0.5B Instruct (Q4_K_M · Eco ~469 MB)",
         filename="qwen2.5-0.5b-instruct-q4_k_m.gguf",
         model_id="qwen2.5-0.5b-instruct",
-        approx_size_mb=397,
+        approx_size_mb=469,
         download_url=(
             "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/"
             "qwen2.5-0.5b-instruct-q4_k_m.gguf"
         ),
-        sha256=None,
+        sha256="74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
     ),
     LocalRamProfile.STANDARD: LocalModelSpec(
         profile=LocalRamProfile.STANDARD,
-        display_name="Qwen 2.5 1.5B Instruct (Q4_K_M · Estandar ~1.1 GB)",
+        display_name="Qwen 2.5 1.5B Instruct (Q4_K_M · Estandar ~1.07 GB)",
         filename="qwen2.5-1.5b-instruct-q4_k_m.gguf",
         model_id="qwen2.5-1.5b-instruct",
-        approx_size_mb=1118,
+        approx_size_mb=1066,
         download_url=(
             "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/"
             "qwen2.5-1.5b-instruct-q4_k_m.gguf"
         ),
-        sha256=None,
+        sha256="6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
     ),
 }
 
@@ -402,11 +403,15 @@ class LocalLlamaSidecarManager:
         transport: httpx.BaseTransport | None = None,
     ) -> Path:
         """Descarga un archivo de forma resumible (.part + Range) y verifica integridad SHA-256."""
+        if not url.strip().lower().startswith("https://"):
+            raise DomainError(
+                "La descarga de componentes de IA local solo se permite sobre HTTPS."
+            )
         destination.parent.mkdir(parents=True, exist_ok=True)
         part_path = destination.with_suffix(destination.suffix + ".part")
         existing_size = part_path.stat().st_size if part_path.exists() else 0
 
-        headers: dict[str, str] = {"User-Agent": "NEXORA/1.1"}
+        headers: dict[str, str] = {"User-Agent": "NEXORA/1.2"}
         if existing_size > 0:
             headers["Range"] = f"bytes={existing_size}-"
 
@@ -419,8 +424,9 @@ class LocalLlamaSidecarManager:
 
         with httpx.Client(**client_kwargs) as client, client.stream("GET", url, headers=headers) as resp:
             if resp.status_code == 416:
+                if not part_path.exists() or existing_size == 0:
+                    raise DomainError("Error HTTP 416 sin archivo parcial previo al descargar IA local.")
                 # Archivo .part ya estaba completo
-                pass
             elif resp.status_code in (200, 206):
                 mode = "ab" if resp.status_code == 206 and existing_size > 0 else "wb"
                 downloaded = existing_size if mode == "ab" else 0
