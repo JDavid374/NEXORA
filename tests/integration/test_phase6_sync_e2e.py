@@ -1,4 +1,4 @@
-"""Pruebas de integracion y E2E de Fase 6 (v1.2 sin OAuth): suscripciones HTTPS .ics, disponibilidad, ICS y QML."""
+"""Pruebas de integracion y E2E de Fase 6 (v1.2.1 sin OAuth): suscripciones HTTPS .ics, disponibilidad, ICS y QML."""
 
 from __future__ import annotations
 

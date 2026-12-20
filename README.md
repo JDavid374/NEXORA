@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.2%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.2" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.2.1%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.2.1" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -45,7 +45,7 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
 
 ---
 
-## Módulos implementados (v1.2 · Fases 0–6 · Auditoría 4 cerrada)
+## Módulos implementados (v1.2.1 · Fases 0–6 · Auditorías 2 y 4 cerradas)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, excepciones e integración de bloques externos `EXTERNO_SYNC` de solo lectura.
@@ -102,7 +102,7 @@ Los reportes oficiales de Academusoft 4.0 contienen capa vectorial nativa y se p
 .\.venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
 ```
 
-Requiere además el binario **Tesseract OCR** con paquete de idioma español (`spa`) disponible en el `PATH` del sistema. Si `pytesseract` o `tesseract` no están instalados, la aplicación **no falla**: emite la advertencia `SCANNED_PDF_NO_OCR` informando cómo habilitar el respaldo OCR.
+Requiere además el binario **Tesseract OCR** con paquete de idioma español (`spa`, con fallback controlado a `eng`) disponible en `PATH` o en las rutas estándar de Windows (autodetectado junto con `TESSDATA_PREFIX`). Si `pytesseract` o `tesseract` no están instalados, la aplicación **no falla**: emite diagnóstico claro (`SCANNED_PDF_NO_OCR` / `INVALID_ACADEMIC_PERIOD`) y evita persistir periodos fantasma o incompletos.
 
 ---
 
@@ -149,4 +149,5 @@ NEXORA evita dependencias copyleft fuertes/AGPL (como `PyQt6` o `PyMuPDF`). El d
 - Presentación ejecutiva: [PRESENTACION_NEXORA.md](PRESENTACION_NEXORA.md)
 - Plan Maestro de Implementación: [PLAN_IMPLEMENTACION_NEXORA.md](PLAN_IMPLEMENTACION_NEXORA.md)
 - Plan de Auditorías: [NEXORA_Plan_de_Auditorias.md](NEXORA_Plan_de_Auditorias.md)
+- Registro de Regularización (Fases 1 y 2): [REGISTRO_REGULARIZACION_FASES_1_2.md](REGISTRO_REGULARIZACION_FASES_1_2.md)
 - Matriz de licencias de terceros: [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)

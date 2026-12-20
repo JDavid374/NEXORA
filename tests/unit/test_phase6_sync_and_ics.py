@@ -1,4 +1,4 @@
-"""Pruebas unitarias de Fase 6 (v1.2 sin OAuth): anti-SSRF/DNS rebinding, fetcher, Zero-Leak y export ICS."""
+"""Pruebas unitarias de Fase 6 (v1.2.1 sin OAuth): anti-SSRF/DNS rebinding, fetcher, Zero-Leak y export ICS."""
 
 from __future__ import annotations
 

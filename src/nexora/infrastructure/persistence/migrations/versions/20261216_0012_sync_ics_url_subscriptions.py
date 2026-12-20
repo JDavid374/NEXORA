@@ -28,7 +28,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _OAUTH_MIGRATION_NOTICE = (
-    "Conexión OAuth heredada de revisión 0011 (incompatible con v1.2 sin OAuth). "
+    "Conexión OAuth heredada de revisión 0011 (incompatible con v1.2.1 sin OAuth). "
     "Pega tu enlace iCal (.ics) en Sync para reactivarla."
 )
 
