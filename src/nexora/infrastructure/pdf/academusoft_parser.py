@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from nexora.application.ports.ocr_port import OcrPort
+from nexora.application.ports.ocr_port import OcrPort, OcrWordBox
 from nexora.domain.entities.academic import compute_session_fingerprint
 from nexora.domain.entities.ingestion import (
     ImportWarning,
@@ -27,6 +27,7 @@ from nexora.domain.entities.ingestion import (
     ParsedTeacherEntry,
 )
 from nexora.domain.enums.domain_enums import ExtractionMethod
+from nexora.domain.exceptions.errors import DomainValidationError
 from nexora.infrastructure.pdf.column_calibrator import (
     DAY_NAMES,
     DEFAULT_COLUMN_BOUNDS,
@@ -89,6 +90,83 @@ def _is_chrome_text(text: str) -> bool:
     return norm in DAY_NAMES
 
 
+_OCR_BORDER_NOISE = frozenset({"|", "¦", "—", "–", "_", "||", "]", "["})
+
+
+def _group_ocr_words_to_spans(
+    ocr_words: list[OcrWordBox],
+    page_number: int,
+    *,
+    y_center_tol: float = 3.5,
+    max_word_gap: float = 6.5,
+) -> list[TextSpan]:
+    """Agrupa palabras individuales de Tesseract en spans de frase por linea visual y proximidad X.
+
+    Resuelve dos diferencias reales entre OCR (cajas por palabra) y PDF vectorial (cajas por frase):
+    1. Caracteres centrados ('-', ':') tienen `top` desplazado ~4 pt respecto a mayusculas, pero
+       comparten centro vertical (`y_center`) con la misma linea.
+    2. Palabras adyacentes dentro de una misma frase/celda tienen separacion horizontal <= 6.5 pt,
+       mientras que columnas distintas de Academusoft se separan > 11 pt; se filtran artefactos
+       de bordes de tabla ('|', '—') que podrian puentear columnas vecinas.
+    """
+    filtered_words = [
+        w for w in ocr_words if w.text.strip() and w.text.strip() not in _OCR_BORDER_NOISE
+    ]
+    if not filtered_words:
+        return []
+
+    ordered = sorted(filtered_words, key=lambda w: ((w.top + w.bottom) / 2.0, w.x0))
+    visual_rows: list[list[OcrWordBox]] = []
+    row_centers: list[float] = []
+    for word in ordered:
+        wc = (word.top + word.bottom) / 2.0
+        if visual_rows and abs(wc - row_centers[-1]) <= y_center_tol:
+            visual_rows[-1].append(word)
+            # Promedio incremental del centro vertical de la linea visual
+            n = len(visual_rows[-1])
+            row_centers[-1] = ((row_centers[-1] * (n - 1)) + wc) / n
+        else:
+            visual_rows.append([word])
+            row_centers.append(wc)
+
+    spans: list[TextSpan] = []
+    for row in visual_rows:
+        row.sort(key=lambda w: w.x0)
+        cur_words: list[OcrWordBox] = [row[0]]
+        for w in row[1:]:
+            prev = cur_words[-1]
+            gap = w.x0 - prev.x1
+            starts_new_group = (
+                w.text.strip().lower().startswith("grupo")
+                and any(item.text.strip().lower().startswith("grupo") for item in cur_words)
+            )
+            if gap <= max_word_gap and not starts_new_group:
+                cur_words.append(w)
+            else:
+                spans.append(
+                    TextSpan(
+                        text=normalize_whitespace(" ".join(item.text for item in cur_words)),
+                        x0=min(item.x0 for item in cur_words),
+                        x1=max(item.x1 for item in cur_words),
+                        top=min(item.top for item in cur_words),
+                        bottom=max(item.bottom for item in cur_words),
+                        page_number=page_number,
+                    )
+                )
+                cur_words = [w]
+        spans.append(
+            TextSpan(
+                text=normalize_whitespace(" ".join(item.text for item in cur_words)),
+                x0=min(item.x0 for item in cur_words),
+                x1=max(item.x1 for item in cur_words),
+                top=min(item.top for item in cur_words),
+                bottom=max(item.bottom for item in cur_words),
+                page_number=page_number,
+            )
+        )
+    return spans
+
+
 def _merge_line_spans_horizontal(spans: list[TextSpan], y_tol: float = 2.8) -> list[list[TextSpan]]:
     """Agrupa spans en filas horizontales (por coordenada top) ordenadas de arriba hacia abajo."""
     if not spans:
@@ -120,10 +198,21 @@ class AcademusoftParser:
 
         import pdfplumber
 
-        with pdfplumber.open(pdf_path) as pdf:
+        try:
+            pdf_ctx = pdfplumber.open(pdf_path)
+        except Exception as exc:
+            raise DomainValidationError(
+                f"El archivo PDF '{pdf_path.name}' está corrupto o no se puede leer: {exc}",
+                code="CORRUPT_PDF",
+            ) from exc
+
+        with pdf_ctx as pdf:
             total_pages = len(pdf.pages)
             if total_pages == 0:
-                raise ValueError(f"El PDF '{pdf_path.name}' no contiene paginas.")
+                raise DomainValidationError(
+                    f"El PDF '{pdf_path.name}' está vacío y no contiene páginas.",
+                    code="PDF_EMPTY",
+                )
 
             # 1. Pre-verificacion de densidad textual por pagina
             text_pages = sum(1 for pg in pdf.pages if len(pg.chars) >= 20)
@@ -160,7 +249,7 @@ class AcademusoftParser:
                 cached = page_spans_cache.get(p_idx_inner)
                 if cached is None:
                     cached = self._extract_page_spans_with_ocr_if_needed(
-                        pdf_path, pg, p_idx_inner, p_idx_inner + 1
+                        pdf_path, pg, p_idx_inner, p_idx_inner + 1, warnings
                     )
                     page_spans_cache[p_idx_inner] = cached
                 return cached
@@ -359,23 +448,32 @@ class AcademusoftParser:
         page: Any,
         page_index: int,
         page_number: int,
+        warnings: list[ImportWarning],
     ) -> list[TextSpan]:
         if len(page.chars) >= 20:
             return extract_stream_spans(page, page_number)
         if self._ocr is None or not self._ocr.is_available():
             return extract_stream_spans(page, page_number)
-        ocr_words = self._ocr.extract_page_words(pdf_path, page_index)
-        return [
-            TextSpan(
-                text=w.text,
-                x0=w.x0,
-                x1=w.x1,
-                top=w.top,
-                bottom=w.bottom,
-                page_number=page_number,
+        try:
+            ocr_words = self._ocr.extract_page_words(pdf_path, page_index)
+        except Exception as exc:
+            logger.warning(
+                "Error ejecutando OCR en '%s' (pagina %d): %s",
+                pdf_path.name,
+                page_number,
+                exc,
             )
-            for w in ocr_words
-        ]
+            warnings.append(
+                ImportWarning(
+                    code="OCR_EXECUTION_ERROR",
+                    message=(
+                        f"El motor OCR falló al procesar la página {page_number}: {exc}"
+                    ),
+                    page=page_number,
+                )
+            )
+            return []
+        return _group_ocr_words_to_spans(ocr_words, page_number)
 
     def _extract_metadata(
         self,

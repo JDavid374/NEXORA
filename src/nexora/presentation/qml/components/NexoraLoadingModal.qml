@@ -9,7 +9,9 @@ NexoraPopup {
     property string message: "Procesando..."
     property int progress: -1 // -1 indeterminado, 0..100 determinado
 
+    parent: Overlay.overlay
     modal: true
+    focus: true
     closePolicy: Popup.NoAutoClose
     anchors.centerIn: parent
     width: 380

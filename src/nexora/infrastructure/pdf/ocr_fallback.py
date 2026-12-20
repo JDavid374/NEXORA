@@ -2,24 +2,210 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import shutil
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from nexora.application.ports.ocr_port import OcrWordBox
+from nexora.application.ports.ocr_port import OcrExecutionError, OcrWordBox
 
 logger = logging.getLogger(__name__)
+_TESSERACT_ENV_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _tessdata_env(tessdata_dir: Path | None) -> Iterator[None]:
+    """Configura TESSDATA_PREFIX de forma segura por hilo para rutas Windows con espacios."""
+    with _TESSERACT_ENV_LOCK:
+        if tessdata_dir is None:
+            yield
+            return
+        previous = os.environ.get("TESSDATA_PREFIX")
+        os.environ["TESSDATA_PREFIX"] = str(tessdata_dir)
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("TESSDATA_PREFIX", None)
+            else:
+                os.environ["TESSDATA_PREFIX"] = previous
+
+
+def _default_windows_tesseract_candidates() -> tuple[Path, ...]:
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    candidates: list[Path] = [
+        Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+        Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+        Path(r"C:\Tesseract-OCR\tesseract.exe"),
+    ]
+    if local_app:
+        candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tesseract.exe")
+        candidates.append(Path(local_app) / "Tesseract-OCR" / "tesseract.exe")
+    return tuple(candidates)
+
+
+def _default_tessdata_candidates(tesseract_exe: Path | None) -> tuple[Path, ...]:
+    candidates: list[Path] = []
+    env_prefix = os.environ.get("TESSDATA_PREFIX", "").strip()
+    if env_prefix:
+        candidates.append(Path(env_prefix))
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "Tesseract-OCR" / "tessdata")
+        candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tessdata")
+    if tesseract_exe is not None:
+        candidates.append(tesseract_exe.parent / "tessdata")
+    return tuple(candidates)
+
+
+def _preprocess_for_ocr(pil_image: Any) -> Any:
+    """Preprocesa la imagen rasterizada para preservar barras de color claro (p. ej. Academusoft)."""
+    gray = pil_image.convert("L")
+    hist = gray.histogram()
+    total_px = sum(hist) or 1
+    mean_lum = sum(idx * cnt for idx, cnt in enumerate(hist)) / total_px
+    if mean_lum >= 115.0:
+        # Fondos claros/amarillos Academusoft (lum ~208) -> blanco puro; texto negro (<145) -> negro
+        return gray.point(lambda p: 255 if p > 155 else 0, mode="1")
+    return gray
 
 
 class PyTesseractOcrAdapter:
-    """Implementa `OcrPort` con carga perezosa para no exigir Tesseract en PDFs digitales."""
+    """Implementa `OcrPort` con carga perezosa y autodeteccion segura de Tesseract en Windows."""
+
+    def __init__(
+        self,
+        *,
+        tesseract_cmd: str | Path | None = None,
+        tessdata_dir: str | Path | None = None,
+        preferred_languages: tuple[str, ...] = ("spa", "eng"),
+    ) -> None:
+        self._explicit_cmd = Path(tesseract_cmd) if tesseract_cmd is not None else None
+        self._explicit_tessdata = Path(tessdata_dir) if tessdata_dir is not None else None
+        self._preferred_languages = preferred_languages
+        self._last_selected_language: str | None = None
+
+    @property
+    def last_selected_language(self) -> str | None:
+        return self._last_selected_language
+
+    def resolve_tesseract_executable(self) -> Path | None:
+        """Localiza el ejecutable de Tesseract en override, variable de entorno, PATH o Windows."""
+        candidates: list[Path] = []
+        if self._explicit_cmd is not None:
+            candidates.append(self._explicit_cmd)
+        else:
+            env_cmd = os.environ.get("TESSERACT_CMD", "").strip()
+            if env_cmd:
+                candidates.append(Path(env_cmd))
+            which_cmd = shutil.which("tesseract")
+            if which_cmd:
+                candidates.append(Path(which_cmd))
+            candidates.extend(_default_windows_tesseract_candidates())
+
+        for cand in candidates:
+            try:
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return cand
+            except OSError:
+                continue
+        return None
+
+    def resolve_tessdata_dir(self, tesseract_exe: Path | None = None) -> Path | None:
+        """Determina el directorio tessdata priorizando override explicito y disponibilidad de idiomas."""
+        if self._explicit_tessdata is not None:
+            return self._explicit_tessdata if self._explicit_tessdata.is_dir() else None
+
+        exe = tesseract_exe or self.resolve_tesseract_executable()
+        best_dir: Path | None = None
+        for cand in _default_tessdata_candidates(exe):
+            if not cand.is_dir():
+                continue
+            trained = {p.stem for p in cand.glob("*.traineddata")}
+            if not trained:
+                continue
+            if self._preferred_languages and self._preferred_languages[0] in trained:
+                return cand
+            if best_dir is None:
+                best_dir = cand
+        return best_dir
+
+    def _configure_pytesseract(self) -> tuple[Any, Path, Path | None]:
+        try:
+            import pytesseract
+        except ImportError as exc:
+            raise OcrExecutionError(
+                "El paquete opcional `pytesseract` no está instalado (`requirements-ocr.txt`).",
+                code="OCR_UNAVAILABLE",
+            ) from exc
+
+        exe = self.resolve_tesseract_executable()
+        if exe is None:
+            raise OcrExecutionError(
+                "No se encontró el ejecutable de Tesseract OCR en PATH ni en las rutas estándar de Windows.",
+                code="OCR_UNAVAILABLE",
+            )
+        pytesseract.pytesseract.tesseract_cmd = str(exe)
+        tessdata_dir = self.resolve_tessdata_dir(exe)
+        return pytesseract, exe, tessdata_dir
 
     def is_available(self) -> bool:
         try:
             import pytesseract  # noqa: F401
         except ImportError:
             return False
-        return shutil.which("tesseract") is not None
+        return self.resolve_tesseract_executable() is not None
+
+    def get_available_languages(self) -> list[str]:
+        """Retorna los idiomas disponibles en Tesseract (sin lanzar excepciones no controladas)."""
+        pytesseract, _exe, tessdata_dir = self._configure_pytesseract()
+        try:
+            with _tessdata_env(tessdata_dir):
+                langs = list(pytesseract.get_languages(config=""))
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"Error al consultar idiomas instalados en Tesseract: {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc
+        return sorted({str(lang).strip() for lang in langs if str(lang).strip()})
+
+    def select_language(self) -> str:
+        """Selecciona el idioma preferido ('spa') con fallback controlado a 'eng' u otro idioma valido."""
+        available = self.get_available_languages()
+        usable = [lang for lang in available if lang.lower() != "osd"]
+        if not usable:
+            raise OcrExecutionError(
+                "Tesseract está instalado pero no tiene archivos de idioma (*.traineddata) disponibles.",
+                code="OCR_LANGUAGE_MISSING",
+            )
+
+        for idx, pref in enumerate(self._preferred_languages):
+            if pref in usable:
+                if idx > 0:
+                    logger.warning(
+                        "Idioma OCR preferido '%s' no disponible (instalados: %s); "
+                        "usando fallback controlado '%s'.",
+                        self._preferred_languages[0],
+                        ", ".join(usable),
+                        pref,
+                    )
+                self._last_selected_language = pref
+                return pref
+
+        fallback = usable[0]
+        logger.warning(
+            "Ninguno de los idiomas OCR preferidos (%s) está disponible (instalados: %s); "
+            "usando fallback controlado '%s'.",
+            ", ".join(self._preferred_languages),
+            ", ".join(usable),
+            fallback,
+        )
+        self._last_selected_language = fallback
+        return fallback
 
     def extract_page_words(
         self,
@@ -34,25 +220,56 @@ class PyTesseractOcrAdapter:
             )
             return []
 
+        pytesseract, _exe, tessdata_dir = self._configure_pytesseract()
+        lang = self.select_language()
+
         import pypdfium2 as pdfium
-        import pytesseract
 
         scale = dpi / 72.0
-        doc = pdfium.PdfDocument(str(pdf_path))
         try:
+            doc = pdfium.PdfDocument(str(pdf_path))
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"No se pudo abrir el PDF '{pdf_path.name}' para rasterizado OCR: {exc}",
+                code="CORRUPT_PDF",
+            ) from exc
+
+        try:
+            if page_index < 0 or page_index >= len(doc):
+                raise OcrExecutionError(
+                    f"Índice de página fuera de rango ({page_index}) en '{pdf_path.name}'.",
+                    code="OCR_EXECUTION_ERROR",
+                )
             page = doc[page_index]
             try:
-                image = page.render(scale=scale).to_pil()
+                raw_image = page.render(scale=scale).to_pil()
             finally:
                 page.close()
+        except OcrExecutionError:
+            raise
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"No se pudo rasterizar la página {page_index + 1} de '{pdf_path.name}': {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc
         finally:
             doc.close()
 
-        data = pytesseract.image_to_data(
-            image,
-            lang="spa",
-            output_type=pytesseract.Output.DICT,
-        )
+        prepared_image = _preprocess_for_ocr(raw_image)
+        try:
+            with _tessdata_env(tessdata_dir):
+                data = pytesseract.image_to_data(
+                    prepared_image,
+                    lang=lang,
+                    config="--psm 6",
+                    output_type=pytesseract.Output.DICT,
+                )
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"Error de Tesseract al procesar la página {page_index + 1} (lang='{lang}'): {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc
+
         words: list[OcrWordBox] = []
         total = len(data.get("text", []))
         for idx in range(total):
@@ -79,6 +296,63 @@ class PyTesseractOcrAdapter:
             )
         return words
 
+    def extract_pdf_page_text(
+        self,
+        pdf_path: Path,
+        page_index: int,
+        *,
+        dpi: int = 300,
+    ) -> str:
+        """Extrae texto plano de una pagina PDF rasterizada mediante Tesseract OCR offline."""
+        if not self.is_available():
+            logger.warning(
+                "OCR no disponible para PDF '%s': instale `requirements-ocr.txt` y Tesseract.",
+                pdf_path.name,
+            )
+            return ""
+
+        pytesseract, _exe, tessdata_dir = self._configure_pytesseract()
+        lang = self.select_language()
+
+        import pypdfium2 as pdfium
+
+        scale = dpi / 72.0
+        try:
+            doc = pdfium.PdfDocument(str(pdf_path))
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"No se pudo abrir el PDF '{pdf_path.name}' para extracción OCR: {exc}",
+                code="CORRUPT_PDF",
+            ) from exc
+
+        try:
+            if page_index < 0 or page_index >= len(doc):
+                return ""
+            page = doc[page_index]
+            try:
+                raw_image = page.render(scale=scale).to_pil()
+            finally:
+                page.close()
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"Error al rasterizar página {page_index + 1} de '{pdf_path.name}': {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc
+        finally:
+            doc.close()
+
+        prepared_image = _preprocess_for_ocr(raw_image)
+        try:
+            with _tessdata_env(tessdata_dir):
+                return str(
+                    pytesseract.image_to_string(prepared_image, lang=lang, config="--psm 6")
+                ).strip()
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"Error de Tesseract al extraer texto de '{pdf_path.name}' (pág. {page_index + 1}): {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc
+
     def extract_image_text(self, image_path: Path) -> str:
         """Extrae texto plano desde una imagen local usando Tesseract OCR offline (A3-11)."""
         if not self.is_available():
@@ -88,8 +362,25 @@ class PyTesseractOcrAdapter:
             )
             return ""
 
-        import pytesseract
-        from PIL import Image
+        pytesseract, _exe, tessdata_dir = self._configure_pytesseract()
+        lang = self.select_language()
 
-        with Image.open(image_path) as img:
-            return str(pytesseract.image_to_string(img, lang="spa")).strip()
+        from PIL import Image, UnidentifiedImageError
+
+        try:
+            with Image.open(image_path) as img:
+                prepared = _preprocess_for_ocr(img)
+                with _tessdata_env(tessdata_dir):
+                    return str(
+                        pytesseract.image_to_string(prepared, lang=lang, config="--psm 6")
+                    ).strip()
+        except (UnidentifiedImageError, OSError) as exc:
+            raise OcrExecutionError(
+                f"La imagen '{image_path.name}' no es reconocible o está corrupta: {exc}",
+                code="UNREADABLE_IMAGE",
+            ) from exc
+        except Exception as exc:
+            raise OcrExecutionError(
+                f"Error de Tesseract al procesar la imagen '{image_path.name}': {exc}",
+                code="OCR_EXECUTION_ERROR",
+            ) from exc

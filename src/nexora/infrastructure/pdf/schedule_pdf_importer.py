@@ -89,7 +89,15 @@ class SchedulePdfImporter:
                 code="PDF_NOT_FOUND",
             )
 
-        with pdfplumber.open(str(pdf_path)) as pdf:
+        try:
+            pdf_ctx = pdfplumber.open(str(pdf_path))
+        except Exception as exc:
+            raise DomainValidationError(
+                f"El archivo PDF '{pdf_path.name}' está corrupto o no se puede leer: {exc}",
+                code="CORRUPT_PDF",
+            ) from exc
+
+        with pdf_ctx as pdf:
             if not pdf.pages:
                 raise DomainValidationError(
                     "El archivo PDF está vacío y no contiene páginas.",
@@ -97,6 +105,14 @@ class SchedulePdfImporter:
                 )
             pages_text = [p.extract_text() or "" for p in pdf.pages]
             joined_norm = _norm_upper("\n".join(pages_text))
+
+            if len(joined_norm.strip()) < 20:
+                raise DomainValidationError(
+                    "El archivo PDF es un documento escaneado o sin capa de texto seleccionable. "
+                    "Para importar horarios de estudiante utiliza el PDF digital exportado "
+                    "directamente desde Academusoft o NEXORA.",
+                    code="SCANNED_SCHEDULE_PDF",
+                )
 
             if "HORARIO ESTUDIANTE" in joined_norm or "HORARIO - MATERIA" in joined_norm:
                 return self._parse_academusoft_student_schedule(pdf, pages_text, pdf_path)

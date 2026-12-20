@@ -751,6 +751,7 @@ def test_section2_qml_full_pages_sweep_zero_warnings() -> None:
 
         pages_to_check = [
             pages_dir / "DashboardPage.qml",
+            pages_dir / "planner" / "PlannerShellPage.qml",
             pages_dir / "intelligence" / "IntelligenceShellPage.qml",
             pages_dir / "sync" / "SyncShellPage.qml",
             pages_dir / "tasks" / "TasksShellPage.qml",

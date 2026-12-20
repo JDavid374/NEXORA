@@ -397,8 +397,29 @@ class PlannerImportViewModel(BaseViewModel):
             summary, auto_match = result
             self._set_busy(False)
             self._shell_vm.hideLoading()
+            if summary.asignaturas_procesadas == 0 or summary.sesiones_totales == 0:
+                warn_detail = (
+                    summary.advertencias[0].message
+                    if summary.advertencias
+                    else "No se detectaron asignaturas ni sesiones válidas en el PDF."
+                )
+                self._last_summary_text = f"Importación incompleta ({local_path.name}): {warn_detail}"
+                self.summaryChanged.emit()
+                self.refreshAll()
+                self._notifier.notify(
+                    "Importación sin asignaturas",
+                    self._last_summary_text,
+                    NotificationLevel.WARNING,
+                )
+                return
+
             self._selected_period_id = summary.periodo_id
             action = "Re-importación reconciliada" if summary.es_reimportacion else "Importación completada"
+            ocr_suffix = (
+                " · Extracción asistida por OCR."
+                if any(w.code == "OCR_FALLBACK_USED" for w in summary.advertencias)
+                else ""
+            )
             auto_suffix = ""
             if auto_match is not None:
                 auto_suffix = (
@@ -412,7 +433,7 @@ class PlannerImportViewModel(BaseViewModel):
                 f"(exactas={summary.sesiones_exactas}, estructurales={summary.sesiones_estructurales}, "
                 f"ambiguas={summary.sesiones_ambiguas}, nuevas={summary.sesiones_nuevas}, "
                 f"ausentes={summary.sesiones_ausentes}, advertencias={len(summary.advertencias)})."
-                f"{auto_suffix}"
+                f"{ocr_suffix}{auto_suffix}"
             )
             self.summaryChanged.emit()
             self.refreshAll()

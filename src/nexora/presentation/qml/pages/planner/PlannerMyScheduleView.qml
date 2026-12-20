@@ -776,7 +776,7 @@ ColumnLayout {
                 }
                 NexoraButton {
                     text: "Eliminar"
-                    variant: "primary"
+                    variant: "danger"
                     implicitHeight: 34
                     onClicked: {
                         myScheduleVm.deleteCurrentSchedule()

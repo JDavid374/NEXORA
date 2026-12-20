@@ -9,8 +9,9 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
@@ -19,6 +20,9 @@ from PySide6.QtWidgets import QApplication
 
 from nexora import __app_name__, __version__
 from nexora.infrastructure.configuration.paths import resolve_app_paths
+
+if TYPE_CHECKING:
+    from nexora.infrastructure.configuration.schema import WindowConfig
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +97,69 @@ def _load_app_icon(branding_dir: Path) -> QIcon:
     if ico_path.exists():
         return QIcon(str(ico_path))
     return QIcon()
+
+
+def bring_window_to_front(win: QWindow) -> None:
+    """Eleva y activa la ventana principal (con SetForegroundWindow en Windows)."""
+    win.raise_()
+    win.requestActivate()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
+        except Exception:
+            pass
+
+
+def apply_saved_window_geometry(
+    win: QWindow,
+    w_cfg: WindowConfig,
+    *,
+    maximized: bool,
+    bring_to_front: Callable[[QWindow], None] = bring_window_to_front,
+) -> None:
+    """Aplica la geometria y estado guardados sin desincronizar WS_MAXIMIZE en Windows (O03-H07).
+
+    - Si `maximized=True` y la ventana ya esta visible y maximizada (arranque tras Main.qml),
+      NO vuelve a invocar `setGeometry()` ni `resize()`, evitando encoger el HWND manteniendo
+      el bit nativo `WS_MAXIMIZE=1`.
+    - Si `maximized=True` y la ventana esta oculta o no maximizada (restauracion desde bandeja),
+      limpia cualquier estado maximizado residual, aplica la geometria normal guardada y llama
+      a `showMaximized()`.
+    - Si `maximized=False`, asegura estado normal, aplica la geometria guardada y llama a
+      `showNormal()`.
+    """
+    state = win.windowState()
+    is_visibly_maximized = bool(
+        win.isVisible()
+        and win.visibility() == QWindow.Visibility.Maximized
+        and bool(state & Qt.WindowState.WindowMaximized)
+        and not bool(state & (Qt.WindowState.WindowMinimized | Qt.WindowState.WindowFullScreen))
+    )
+
+    if maximized:
+        if is_visibly_maximized:
+            bring_to_front(win)
+            return
+        if win.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+            win.setWindowStates(Qt.WindowState.WindowNoState)
+        if w_cfg.x is not None and w_cfg.y is not None:
+            win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
+        else:
+            win.resize(int(w_cfg.width), int(w_cfg.height))
+        win.showMaximized()
+        bring_to_front(win)
+        return
+
+    if win.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+        win.setWindowStates(Qt.WindowState.WindowNoState)
+    if w_cfg.x is not None and w_cfg.y is not None:
+        win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
+    else:
+        win.resize(int(w_cfg.width), int(w_cfg.height))
+    win.showNormal()
+    bring_to_front(win)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -183,40 +250,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         splash_obj.close()  # type: ignore[attr-defined]
         splash_obj.deleteLater()  # type: ignore[attr-defined]
 
-    def _bring_to_front(win: QWindow) -> None:
-        win.raise_()
-        win.requestActivate()
-        if sys.platform == "win32":
-            try:
-                import ctypes
-
-                ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
-            except Exception:
-                pass
-
-    def _apply_saved_window_geometry(win: QWindow, *, maximized: bool) -> None:
-        w_cfg = container.config.window
-        if maximized:
-            # Restaurar primero geometria windowed en memoria para que al des-maximizar vuelva a su tamano guardado
-            if w_cfg.x is not None and w_cfg.y is not None:
-                win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
-            else:
-                win.resize(int(w_cfg.width), int(w_cfg.height))
-            win.setVisibility(QWindow.Visibility.Maximized)
-        else:
-            if w_cfg.x is not None and w_cfg.y is not None:
-                win.setGeometry(int(w_cfg.x), int(w_cfg.y), int(w_cfg.width), int(w_cfg.height))
-            else:
-                win.resize(int(w_cfg.width), int(w_cfg.height))
-            win.setVisibility(QWindow.Visibility.Windowed)
-        _bring_to_front(win)
-
     root_window = engine.rootObjects()[0]
     window_was_maximized = bool(container.config.window.maximized)
     if isinstance(root_window, QWindow):
         if not app_icon.isNull():
             root_window.setIcon(app_icon)
-        _apply_saved_window_geometry(root_window, maximized=window_was_maximized)
+        apply_saved_window_geometry(
+            root_window,
+            container.config.window,
+            maximized=window_was_maximized,
+        )
 
     from nexora.presentation.tray_controller import SystemTrayController
 
@@ -235,7 +278,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 reduced = bool(container.config.appearance.reduced_motion)
                 if not reduced:
                     root_window.setOpacity(0.0)
-                _apply_saved_window_geometry(root_window, maximized=window_was_maximized)
+                apply_saved_window_geometry(
+                    root_window,
+                    container.config.window,
+                    maximized=window_was_maximized,
+                )
                 if not reduced:
                     from PySide6.QtCore import QMetaObject
 

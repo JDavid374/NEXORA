@@ -6,6 +6,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from nexora.domain.exceptions.errors import NexoraError
+
+
+class OcrExecutionError(NexoraError):
+    """Error controlado durante la ejecucion del motor OCR o lectura del documento."""
+
+    def __init__(self, message: str, *, code: str = "OCR_EXECUTION_ERROR") -> None:
+        super().__init__(message, code=code)
+
 
 @dataclass(frozen=True, slots=True)
 class OcrWordBox:

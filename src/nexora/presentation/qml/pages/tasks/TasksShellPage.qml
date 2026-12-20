@@ -2070,7 +2070,21 @@ Item {
                             anchors.margins: 4
                             model: 24
                             spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            // Precision de 1 fila (32 px) por tic de rueda (O03-H06)
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    var delta = event.angleDelta.y
+                                    if (delta === 0) return
+                                    var step = (delta / 120.0) * 32
+                                    var maxY = Math.max(0, hourScrollList.contentHeight - hourScrollList.height)
+                                    hourScrollList.contentY = Math.max(0, Math.min(maxY, hourScrollList.contentY - step))
+                                    event.accepted = true
+                                }
+                            }
                             delegate: Rectangle {
                                 required property int index
                                 width: hourScrollList.width
@@ -2122,7 +2136,21 @@ Item {
                             anchors.margins: 4
                             model: 60
                             spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            // Precision de 1 fila (32 px) por tic de rueda (O03-H06)
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    var delta = event.angleDelta.y
+                                    if (delta === 0) return
+                                    var step = (delta / 120.0) * 32
+                                    var maxY = Math.max(0, minuteScrollList.contentHeight - minuteScrollList.height)
+                                    minuteScrollList.contentY = Math.max(0, Math.min(maxY, minuteScrollList.contentY - step))
+                                    event.accepted = true
+                                }
+                            }
                             delegate: Rectangle {
                                 required property int index
                                 width: minuteScrollList.width
