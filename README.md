@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.2%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.2" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -45,7 +45,7 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
 
 ---
 
-## Módulos implementados (v1.3 · Fases 0–6 · Auditoría 4 cerrada)
+## Módulos implementados (v1.2 · Fases 0–6 · Auditoría 4 cerrada)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, excepciones e integración de bloques externos `EXTERNO_SYNC` de solo lectura.
