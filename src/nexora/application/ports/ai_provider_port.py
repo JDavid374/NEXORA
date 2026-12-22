@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
@@ -144,6 +145,26 @@ class AITokenAccounting:
     total_tokens: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class AIToolCall:
+    """Invocacion de herramienta devuelta por el modelo en /chat/completions."""
+
+    id: str
+    name: str
+    arguments_json: str = "{}"
+
+
+@dataclass(frozen=True, slots=True)
+class AIChatCompletionResponse:
+    """Respuesta unificada de un paso conversacional con soporte de streaming y tool_calls."""
+
+    content: str = ""
+    tool_calls: tuple[AIToolCall, ...] = ()
+    finish_reason: str = "stop"
+    usage: AITokenAccounting = AITokenAccounting()
+    cancelled: bool = False
+
+
 # --- Esquemas Pydantic estrictos de salida estructurada ---
 
 
@@ -214,6 +235,19 @@ class AIProviderPort(Protocol):
         max_tokens: int = 500,
     ) -> tuple[str, AITokenAccounting]: ...
 
+    def chat_with_tools(
+        self,
+        config: AIProviderCallConfig,
+        *,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str = "auto",
+        max_tokens: int = 900,
+        stream: bool = True,
+        on_text_chunk: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> AIChatCompletionResponse: ...
+
 
 class DocumentCondenserPort(Protocol):
     """Puerto para condensar adjuntos por capas (0 tokens) respetando presupuesto de caracteres."""
@@ -273,6 +307,44 @@ class AIServicePort(Protocol):
         self,
         recommendations: list[Recomendacion],
     ) -> tuple[list[Recomendacion], str | None]: ...
+
+
+class AssisGoAIServicePort(Protocol):
+    """Puerto conversacional consumido por ExecuteAssisGoTurnUseCase (Clean Architecture)."""
+
+    @property
+    def ai_enabled(self) -> bool: ...
+
+    @property
+    def mode(self) -> AIMode: ...
+
+    @property
+    def is_eco_local_profile(self) -> bool: ...
+
+    @property
+    def active_provider_label(self) -> str: ...
+
+    @property
+    def active_model_name(self) -> str: ...
+
+    def needs_usage_notice(self) -> bool: ...
+
+    def usage_notice_message(self) -> str: ...
+
+    def acknowledge_usage_notice(self) -> Any: ...
+
+    def get_effective_system_prompt(self) -> str: ...
+
+    def chat_turn_step(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        max_tokens: int = 900,
+        stream: bool = True,
+        on_text_chunk: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> tuple[AIChatCompletionResponse, str, str]: ...
 
 
 def resolve_cloud_preset(provider: CloudAIProvider | str) -> CloudProviderPreset:

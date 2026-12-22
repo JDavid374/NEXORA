@@ -21,8 +21,19 @@ from nexora.application.ports.pdf_exporter_port import (
     PlanPdfExportRequest,
     SchedulePdfExportRequest,
 )
+from nexora.application.services.assisgo_context_builder import AssisGoContextBuilder
+from nexora.application.services.assisgo_tool_registry import AssisGoToolRegistry
 from nexora.application.services.event_bus import EventBus
 from nexora.application.services.historical_matcher_service import HistoricalMatcherService
+from nexora.application.use_cases.assisgo.confirm_assistant_op import (
+    ConfirmAssistantOpUseCase,
+)
+from nexora.application.use_cases.assisgo.execute_assisgo_turn import (
+    ExecuteAssisGoTurnUseCase,
+)
+from nexora.application.use_cases.assisgo.manage_conversations import (
+    ManageAssisGoConversationsUseCase,
+)
 from nexora.application.use_cases.calendar.import_ics_calendar import ImportIcsCalendarUseCase
 from nexora.application.use_cases.calendar.manage_calendar_events import (
     ManageCalendarEventsUseCase,
@@ -124,6 +135,7 @@ from nexora.presentation.navigation.router import AppRouter
 from nexora.presentation.qt_event_bridge import QtEventBusBridge
 from nexora.presentation.theme_controller import ThemeController
 from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
+from nexora.presentation.viewmodels.assisgo_vm import AssisGoViewModel
 from nexora.presentation.viewmodels.base_viewmodel import WorkerPool
 from nexora.presentation.viewmodels.calendar_vm import CalendarViewModel
 from nexora.presentation.viewmodels.dashboard_vm import DashboardViewModel
@@ -175,6 +187,7 @@ class AppContainer:
     tasks_vm: TasksViewModel
     intelligence_vm: IntelligenceViewModel
     sync_vm: SyncViewModel
+    assisgo_vm: AssisGoViewModel
     import_offer_uc: ImportAcademicOfferUseCase
     historical_match_uc: RunHistoricalMatchingUseCase
     validate_match_uc: ValidateHistoricalMatchUseCase
@@ -198,6 +211,9 @@ class AppContainer:
     manage_ics_subscriptions_uc: ManageIcsSubscriptionsUseCase
     sync_ics_subscriptions_uc: SyncIcsSubscriptionsUseCase
     export_ics_uc: ExportIcsCalendarUseCase
+    execute_assisgo_turn_uc: ExecuteAssisGoTurnUseCase
+    confirm_assisgo_op_uc: ConfirmAssistantOpUseCase
+    manage_assisgo_convs_uc: ManageAssisGoConversationsUseCase
     ephemeral_root: Path | None = None
     _closed: bool = False
     _shutdown_clean: bool = False
@@ -566,6 +582,7 @@ def build_app_container(
             container_ref[0].tasks_vm.reload_from_config(fresh_config)
             container_ref[0].intelligence_vm.refreshAll()
             container_ref[0].sync_vm.refreshAll()
+            container_ref[0].assisgo_vm.refreshAll()
         theme_controller.reload_from_config(fresh_config)
         router.reload_from_config(fresh_config)
         shell_vm.reload_from_config(fresh_config)
@@ -591,6 +608,7 @@ def build_app_container(
             c.my_schedule_vm.refreshAll()
             c.intelligence_vm.refreshAll()
             c.sync_vm.refreshAll()
+            c.assisgo_vm.refreshAll()
         return manifest
 
     settings_vm = SettingsViewModel(
@@ -604,7 +622,8 @@ def build_app_container(
         on_restore_backup_callback=_on_restore_backup,
     )
 
-    pdf_parser = AcademusoftParser(ocr_adapter=PyTesseractOcrAdapter())
+    ocr_adapter = PyTesseractOcrAdapter()
+    pdf_parser = AcademusoftParser(ocr_adapter=ocr_adapter)
     historical_matcher = HistoricalMatcherService()
     import_offer_uc = ImportAcademicOfferUseCase(
         pdf_extractor=pdf_parser,
@@ -802,6 +821,55 @@ def build_app_container(
         worker_pool=worker_pool,
     )
 
+    # --- Fase 7: NEXORA AssisGo (Asistente conversacional transversal) ---
+    assisgo_context_builder = AssisGoContextBuilder(
+        manage_activities_uc=manage_activities_uc,
+        query_calendar_uc=query_calendar_uc,
+        manage_calendar_events_uc=manage_calendar_events_uc,
+        evaluate_recommendations_uc=evaluate_recommendations_uc,
+        manage_ics_subscriptions_uc=manage_ics_subscriptions_uc,
+    )
+    assisgo_tool_registry = AssisGoToolRegistry(
+        manage_activities_uc=manage_activities_uc,
+        generate_plan_uc=generate_plan_uc,
+        reorganize_plan_uc=reorganize_plan_uc,
+        manage_calendar_events_uc=manage_calendar_events_uc,
+        query_calendar_uc=query_calendar_uc,
+        evaluate_recommendations_uc=evaluate_recommendations_uc,
+        simulation_service=simulation_service,
+        manage_ics_subscriptions_uc=manage_ics_subscriptions_uc,
+        sync_ics_subscriptions_uc=sync_ics_subscriptions_uc,
+    )
+    execute_assisgo_turn_uc = ExecuteAssisGoTurnUseCase(
+        uow_factory=_uow_factory,
+        ai_service=ai_service,
+        context_builder=assisgo_context_builder,
+        tool_registry=assisgo_tool_registry,
+        event_bus=event_bus,
+    )
+    confirm_assisgo_op_uc = ConfirmAssistantOpUseCase(
+        uow_factory=_uow_factory,
+        tool_registry=assisgo_tool_registry,
+        event_bus=event_bus,
+    )
+    manage_assisgo_convs_uc = ManageAssisGoConversationsUseCase(
+        uow_factory=_uow_factory,
+        document_condenser=doc_condenser,
+        ocr_adapter=ocr_adapter,
+    )
+    assisgo_vm = AssisGoViewModel(
+        execute_turn_uc=execute_assisgo_turn_uc,
+        confirm_op_uc=confirm_assisgo_op_uc,
+        manage_convs_uc=manage_assisgo_convs_uc,
+        ai_service=ai_service,
+        config_getter=_get_live_config,
+        router=router,
+        shell_vm=shell_vm,
+        notifier=notifier,
+        worker_pool=worker_pool,
+    )
+    intelligence_vm.aiConfigChanged.connect(assisgo_vm.refreshAiState)
+
     reminder_scheduler = LocalReminderScheduler(
         config_getter=_get_live_config,
         query_calendar_uc=query_calendar_uc,
@@ -814,6 +882,7 @@ def build_app_container(
             NotificationLevel.INFO,
         )
     )
+    reminder_scheduler.reminderTriggered.connect(assisgo_vm.register_incoming_reminder)
     reminder_scheduler.start()
 
     event_bus.subscribe(
@@ -847,6 +916,7 @@ def build_app_container(
         tasks_vm=tasks_vm,
         intelligence_vm=intelligence_vm,
         sync_vm=sync_vm,
+        assisgo_vm=assisgo_vm,
         import_offer_uc=import_offer_uc,
         historical_match_uc=historical_match_uc,
         validate_match_uc=validate_match_uc,
@@ -870,6 +940,9 @@ def build_app_container(
         manage_ics_subscriptions_uc=manage_ics_subscriptions_uc,
         sync_ics_subscriptions_uc=sync_ics_subscriptions_uc,
         export_ics_uc=export_ics_uc,
+        execute_assisgo_turn_uc=execute_assisgo_turn_uc,
+        confirm_assisgo_op_uc=confirm_assisgo_op_uc,
+        manage_assisgo_convs_uc=manage_assisgo_convs_uc,
         ephemeral_root=ephemeral_root,
     )
     container_ref.append(container)
@@ -898,6 +971,7 @@ def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> N
     ctx.setContextProperty("tasksVm", container.tasks_vm)
     ctx.setContextProperty("intelligenceVm", container.intelligence_vm)
     ctx.setContextProperty("syncVm", container.sync_vm)
+    ctx.setContextProperty("assisgoVm", container.assisgo_vm)
 
     main_qml = qml_dir / "Main.qml"
     engine.load(str(main_qml))

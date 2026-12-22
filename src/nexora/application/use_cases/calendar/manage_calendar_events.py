@@ -39,6 +39,14 @@ class ManageCalendarEventsUseCase:
         self._uow_factory = uow_factory
         self._event_bus = event_bus
 
+    def get_event(self, event_id: int) -> EventoCalendario | None:
+        with self._uow_factory() as uow:
+            return uow.calendar_repo.get_event(int(event_id))
+
+    def list_events(self) -> list[EventoCalendario]:
+        with self._uow_factory() as uow:
+            return uow.calendar_repo.list_events()
+
     def create_event(self, cmd: CreateCalendarEventCommand) -> EventoCalendario:
         inicio_utc = _local_to_utc(cmd.inicio_local, cmd.timezone_name)
         fin_utc = _local_to_utc(cmd.fin_local, cmd.timezone_name)

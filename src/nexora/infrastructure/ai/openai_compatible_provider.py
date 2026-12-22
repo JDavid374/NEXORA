@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
@@ -20,8 +21,10 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from nexora.application.ports.ai_provider_port import (
+    AIChatCompletionResponse,
     AIProviderCallConfig,
     AITokenAccounting,
+    AIToolCall,
 )
 from nexora.domain.entities.intelligence import AIConnectionTestResult
 from nexora.domain.enums.domain_enums import AIMode
@@ -374,3 +377,237 @@ class OpenAICompatibleAIProvider:
             raise AIProviderError("El proveedor de IA devolvio una respuesta vacia.")
         content = str(choices[0].get("message", {}).get("content", "")).strip()
         return content, _extract_usage(payload)
+
+    @staticmethod
+    def _parse_non_stream_tool_response(payload: dict[str, Any]) -> AIChatCompletionResponse:
+        choices = payload.get("choices") or []
+        if not choices:
+            raise AIProviderError("El proveedor de IA devolvio una respuesta vacia.")
+        first: dict[str, Any] = choices[0] if isinstance(choices[0], dict) else {}
+        raw_msg = first.get("message")
+        message: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else {}
+        content = str(message.get("content") or "")
+        finish_reason = str(first.get("finish_reason") or "stop")
+        raw_tcs = message.get("tool_calls") or []
+        parsed_tcs: list[AIToolCall] = []
+        if isinstance(raw_tcs, list):
+            for idx, item in enumerate(raw_tcs):
+                if not isinstance(item, dict):
+                    continue
+                raw_fn = item.get("function")
+                fn: dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else {}
+                name = str(fn.get("name") or "").strip()
+                if not name:
+                    continue
+                raw_args = fn.get("arguments", "{}")
+                args_str = (
+                    raw_args
+                    if isinstance(raw_args, str)
+                    else json.dumps(raw_args, ensure_ascii=False)
+                )
+                tc_id = str(item.get("id") or f"call_{idx + 1}")
+                parsed_tcs.append(AIToolCall(id=tc_id, name=name, arguments_json=args_str))
+        return AIChatCompletionResponse(
+            content=content,
+            tool_calls=tuple(parsed_tcs),
+            finish_reason=finish_reason,
+            usage=_extract_usage(payload),
+        )
+
+    def chat_with_tools(
+        self,
+        config: AIProviderCallConfig,
+        *,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str = "auto",
+        max_tokens: int = 900,
+        stream: bool = True,
+        on_text_chunk: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> AIChatCompletionResponse:
+        """Ejecuta /chat/completions con tool-calling y streaming SSE (Local --jinja o Cloud)."""
+        base_url = _validate_endpoint_url(config.base_url, config.mode)
+        if config.mode == AIMode.CLOUD and not config.api_key.strip():
+            raise AIProviderError("No hay API Key configurada para el proveedor Cloud.")
+
+        url = f"{base_url}/chat/completions"
+        headers = _build_headers(config)
+        body: dict[str, Any] = {
+            "model": config.model,
+            "temperature": float(config.temperature),
+            "max_tokens": int(max_tokens),
+            "messages": messages,
+            "stream": bool(stream),
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = tool_choice
+        if stream:
+            body["stream_options"] = {"include_usage": True}
+
+        if not stream:
+            return self._post_chat_with_tools_sync(url, headers, body, config.timeout_seconds)
+
+        # Streaming SSE con degradacion automatica si el servidor rechaza stream_options o responde JSON directo
+        try:
+            with self._create_client(config.timeout_seconds) as client:
+                with client.stream("POST", url, headers=headers, json=body) as response:
+                    if response.status_code == 400 and "stream_options" in body:
+                        body.pop("stream_options", None)
+                    else:
+                        return self._consume_stream_or_json(
+                            response,
+                            on_text_chunk=on_text_chunk,
+                            cancel_check=cancel_check,
+                        )
+                with client.stream("POST", url, headers=headers, json=body) as retry_resp:
+                    return self._consume_stream_or_json(
+                        retry_resp,
+                        on_text_chunk=on_text_chunk,
+                        cancel_check=cancel_check,
+                    )
+        except AIProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise AIProviderError("Tiempo de espera agotado durante la respuesta de AssisGo.") from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError(
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+            ) from exc
+
+    def _post_chat_with_tools_sync(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: dict[str, Any],
+        timeout_seconds: float,
+    ) -> AIChatCompletionResponse:
+        try:
+            with self._create_client(timeout_seconds) as client:
+                response = client.post(url, headers=headers, json=body)
+        except httpx.TimeoutException as exc:
+            raise AIProviderError("Tiempo de espera agotado al consultar el motor de IA.") from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError(
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+            ) from exc
+
+        self._raise_for_http_error(response.status_code)
+        try:
+            payload = response.json()
+        except Exception as exc:
+            raise AIProviderError("Respuesta JSON invalida del proveedor de IA.") from exc
+        return self._parse_non_stream_tool_response(payload)
+
+    @staticmethod
+    def _raise_for_http_error(status_code: int) -> None:
+        if status_code in (401, 403):
+            raise AIProviderError(
+                f"Autorizacion rechazada por el proveedor de IA (HTTP {status_code})."
+            )
+        if status_code == 429:
+            raise AIProviderError(
+                "El proveedor de IA indico limite de tasa (HTTP 429). Intenta de nuevo en unos momentos."
+            )
+        if status_code >= 400:
+            raise AIProviderError(
+                f"El proveedor de IA respondio con error HTTP {status_code}."
+            )
+
+    def _consume_stream_or_json(
+        self,
+        response: httpx.Response,
+        *,
+        on_text_chunk: Callable[[str], None] | None,
+        cancel_check: Callable[[], bool] | None,
+    ) -> AIChatCompletionResponse:
+        self._raise_for_http_error(response.status_code)
+        ctype = (response.headers.get("content-type") or "").lower()
+        if "application/json" in ctype and "event-stream" not in ctype:
+            raw = response.read()
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+            parsed = self._parse_non_stream_tool_response(payload)
+            if parsed.content and on_text_chunk is not None:
+                on_text_chunk(parsed.content)
+            return parsed
+
+        content_parts: list[str] = []
+        tc_acc: dict[int, dict[str, str]] = {}
+        finish_reason = "stop"
+        usage = AITokenAccounting()
+        cancelled = False
+
+        for raw_line in response.iter_lines():
+            if cancel_check is not None and cancel_check():
+                cancelled = True
+                break
+            line = raw_line.strip()
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+
+            if isinstance(chunk.get("usage"), dict):
+                usage = _extract_usage(chunk)
+
+            choices = chunk.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                continue
+            choice0 = choices[0]
+            if choice0.get("finish_reason"):
+                finish_reason = str(choice0["finish_reason"])
+            delta = choice0.get("delta")
+            if not isinstance(delta, dict):
+                continue
+
+            delta_content = delta.get("content")
+            if isinstance(delta_content, str) and delta_content:
+                content_parts.append(delta_content)
+                if on_text_chunk is not None:
+                    on_text_chunk(delta_content)
+
+            delta_tcs = delta.get("tool_calls")
+            if isinstance(delta_tcs, list):
+                for item in delta_tcs:
+                    if not isinstance(item, dict):
+                        continue
+                    idx = int(item.get("index", len(tc_acc)))
+                    entry = tc_acc.setdefault(
+                        idx,
+                        {"id": f"call_{idx + 1}", "name": "", "arguments": ""},
+                    )
+                    if item.get("id"):
+                        entry["id"] = str(item["id"])
+                    fn = item.get("function")
+                    if isinstance(fn, dict):
+                        if fn.get("name"):
+                            entry["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["arguments"] += str(fn["arguments"])
+
+        tool_calls = tuple(
+            AIToolCall(
+                id=entry["id"],
+                name=entry["name"].strip(),
+                arguments_json=entry["arguments"] or "{}",
+            )
+            for _, entry in sorted(tc_acc.items())
+            if entry["name"].strip()
+        )
+        return AIChatCompletionResponse(
+            content="".join(content_parts),
+            tool_calls=tool_calls,
+            finish_reason="cancelled" if cancelled else finish_reason,
+            usage=usage,
+            cancelled=cancelled,
+        )

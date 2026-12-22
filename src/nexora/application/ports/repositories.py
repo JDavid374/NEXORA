@@ -6,6 +6,11 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
+from nexora.domain.entities.assisgo import (
+    Conversacion,
+    MensajeConversacion,
+    OperacionAsistente,
+)
 from nexora.domain.entities.calendar import CapacidadDiaria, EventoCalendario
 from nexora.domain.entities.ingestion import (
     CoincidenciaHistorica,
@@ -518,3 +523,49 @@ class SyncRepositoryPort(Protocol):
     ) -> ConfiguracionNotificacion: ...
 
     def delete_notification_pref(self, pref_id: int) -> bool: ...
+
+
+class AssisGoRepositoryPort(Protocol):
+    """Contrato de persistencia para conversaciones, mensajes y operaciones confirmables de AssisGo."""
+
+    def get_default_user_id(self) -> int: ...
+
+    def list_conversations(
+        self,
+        *,
+        usuario_id: int | None = None,
+        limit: int = 30,
+    ) -> list[Conversacion]: ...
+
+    def get_conversation(self, conversation_id: int) -> Conversacion | None: ...
+
+    def create_conversation(self, conversation: Conversacion) -> Conversacion: ...
+
+    def update_conversation(self, conversation: Conversacion) -> Conversacion: ...
+
+    def delete_conversation(self, conversation_id: int) -> bool: ...
+
+    def add_message(self, message: MensajeConversacion) -> MensajeConversacion: ...
+
+    def list_messages(
+        self,
+        conversation_id: int,
+        *,
+        include_tool_messages: bool = False,
+        limit: int = 200,
+    ) -> list[MensajeConversacion]: ...
+
+    def create_operation(self, operation: OperacionAsistente) -> OperacionAsistente: ...
+
+    def get_operation(self, operation_id: int) -> OperacionAsistente | None: ...
+
+    def update_operation(self, operation: OperacionAsistente) -> OperacionAsistente: ...
+
+    def list_operations(
+        self,
+        conversation_id: int,
+        *,
+        only_pending: bool = False,
+        limit: int = 100,
+    ) -> list[OperacionAsistente]: ...
+

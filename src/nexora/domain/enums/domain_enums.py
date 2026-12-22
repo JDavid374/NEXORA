@@ -292,3 +292,27 @@ class NotificationChannel(StrEnum):
     GOOGLE_POPUP = "google_popup"
     DESKTOP = "desktop"
     AMBOS = "ambos"
+
+
+# --- Fase 7: NEXORA AssisGo (Asistente conversacional transversal) ---
+
+
+class AssisGoMessageRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+class AssisGoToolPermission(StrEnum):
+    READ = "read"
+    WRITE = "write"
+
+
+class AssisGoOperationStatus(StrEnum):
+    EXECUTED = "executed"
+    PENDING_CONFIRMATION = "pending_confirmation"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+    EXPIRED_STALE = "expired_stale"
+    FAILED = "failed"
+

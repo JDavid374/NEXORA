@@ -1083,3 +1083,108 @@ class ConfiguracionNotificacionORM(Base):
     habilitada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     anticipacion_min: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     canal: Mapped[str] = mapped_column(String(20), nullable=False, default="ambos")
+
+
+# --- Fase 7: NEXORA AssisGo (Conversaciones, mensajes auditables y operaciones confirmables) ---
+
+
+class ConversacionORM(Base):
+    """Hilo de conversacion persistente de NEXORA AssisGo (entidad 29)."""
+
+    __tablename__ = "conversaciones"
+    __table_args__ = (
+        CheckConstraint("tokens_acumulados >= 0", name="ck_conversaciones_tokens_pos"),
+        Index("ix_conversaciones_usuario_updated", "usuario_id", "updated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    titulo: Mapped[str] = mapped_column(String(220), nullable=False, default="Nueva conversación")
+    contexto_modulo: Mapped[str] = mapped_column(String(32), nullable=False, default="dashboard")
+    resumen_comprimido: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tokens_acumulados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    mensajes: Mapped[list[MensajeConversacionORM]] = relationship(
+        back_populates="conversacion",
+        cascade="all, delete-orphan",
+    )
+    operaciones: Mapped[list[OperacionAsistenteORM]] = relationship(
+        back_populates="conversacion",
+        cascade="all, delete-orphan",
+    )
+
+
+class MensajeConversacionORM(Base):
+    """Historial auditable de mensajes y consumo de tokens por turno (entidad 30)."""
+
+    __tablename__ = "mensajes_conversacion"
+    __table_args__ = (
+        CheckConstraint("rol IN ('user', 'assistant', 'tool')", name="ck_mensajes_conv_rol"),
+        CheckConstraint("tokens_in >= 0", name="ck_mensajes_conv_tokens_in"),
+        CheckConstraint("tokens_out >= 0", name="ck_mensajes_conv_tokens_out"),
+        Index("ix_mensajes_conv_id_created", "conversacion_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversacion_id: Mapped[int] = mapped_column(
+        ForeignKey("conversaciones.id", ondelete="CASCADE"), nullable=False
+    )
+    rol: Mapped[str] = mapped_column(String(16), nullable=False)
+    contenido: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tool_calls_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    proveedor: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    modelo: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    conversacion: Mapped[ConversacionORM] = relationship(back_populates="mensajes")
+
+
+class OperacionAsistenteORM(Base):
+    """Operaciones de lectura/escritura de AssisGo con preview, fingerprint anti-stale y TTL (entidad 31)."""
+
+    __tablename__ = "operaciones_asistente"
+    __table_args__ = (
+        CheckConstraint("tipo_permiso IN ('read', 'write')", name="ck_op_asistente_permiso"),
+        CheckConstraint(
+            "estado IN ('executed', 'pending_confirmation', 'confirmed', 'rejected', 'expired_stale', 'failed')",
+            name="ck_op_asistente_estado",
+        ),
+        Index("ix_op_asistente_conv_estado", "conversacion_id", "estado"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversacion_id: Mapped[int] = mapped_column(
+        ForeignKey("conversaciones.id", ondelete="CASCADE"), nullable=False
+    )
+    mensaje_id: Mapped[int | None] = mapped_column(
+        ForeignKey("mensajes_conversacion.id", ondelete="SET NULL"), nullable=True
+    )
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    tipo_permiso: Mapped[str] = mapped_column(String(12), nullable=False)
+    parametros_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    preview_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    state_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    estado: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending_confirmation"
+    )
+    resultado_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    confirmado_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    conversacion: Mapped[ConversacionORM] = relationship(back_populates="operaciones")
+

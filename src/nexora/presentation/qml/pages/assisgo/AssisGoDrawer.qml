@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import themes 1.0
 import components 1.0
@@ -9,47 +10,72 @@ Rectangle {
     property bool expanded: false
     signal closeRequested()
 
-    implicitWidth: expanded ? 340 : 0
-    visible: implicitWidth > 0
+    Layout.preferredWidth: expanded ? 410 : 0
+    Layout.minimumWidth: Layout.preferredWidth
+    Layout.maximumWidth: Layout.preferredWidth
     clip: true
     color: Theme.surface
     border.width: expanded ? 1 : 0
     border.color: Theme.border
 
-    Behavior on implicitWidth {
-        NumberAnimation { duration: Motion.drawerToggle; easing.type: Easing.OutCubic }
+    Behavior on Layout.preferredWidth {
+        NumberAnimation {
+            duration: Motion.drawerToggle
+            easing.type: Easing.OutCubic
+        }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        spacing: 0
+        opacity: drawer.expanded ? 1.0 : 0.0
+        visible: drawer.width > 40
 
-        RowLayout {
+        Behavior on opacity {
+            NumberAnimation { duration: Motion.stateTransition }
+        }
+
+        // Cabecera del drawer
+        Rectangle {
             Layout.fillWidth: true
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text {
-                    text: "NEXORA AssisGo"
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 16
-                    font.weight: Font.Bold
-                    color: Theme.textPrimary
-                }
-                Text {
-                    text: "Asistente conversacional transversal"
-                    font.family: Theme.fontBody
-                    font.pixelSize: 11
-                    color: Theme.textSecondary
-                }
-            }
+            height: 58
+            color: Theme.surfaceElevated
 
-            NexoraButton {
-                text: "✕"
-                implicitWidth: 34
-                variant: "ghost"
-                onClicked: drawer.closeRequested()
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spaceMd
+                anchors.rightMargin: Theme.spaceMd
+                spacing: 8
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "NEXORA AssisGo"
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        text: "Asistente transversal · Tab / Ctrl+J"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                    }
+                }
+
+                NexoraBadge {
+                    visible: assisgoVm.pendingConfirmationCount > 0
+                    text: assisgoVm.pendingConfirmationCount + " por confirmar"
+                    tone: Theme.warning
+                }
+
+                NexoraButton {
+                    text: "×"
+                    variant: "ghost"
+                    onClicked: drawer.closeRequested()
+                }
             }
         }
 
@@ -59,34 +85,10 @@ Rectangle {
             color: Theme.border
         }
 
-        NexoraCard {
+        AssisGoChatPanel {
             Layout.fillWidth: true
-            title: intelligenceVm.aiEnabled ? "Motor IA listo para Fase 7" : "IA desactivada actualmente"
-            subtitle: intelligenceVm.aiEnabled
-                      ? "Tu motor de IA (" + (intelligenceVm.aiMode === "cloud" ? intelligenceVm.cloudProvider.toUpperCase() : "Local llama.cpp") + ") ya está disponible para Tasks e Intelligence. El chat conversacional completo llegará en Fase 7."
-                      : "Para activar generación inteligente en Tasks y preparar AssisGo, elige IA Local (1 clic) o IA en la Nube en Configuración."
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                NexoraBadge {
-                    text: intelligenceVm.aiEnabled ? "Motor IA activo" : "Modo determinista"
-                    tone: intelligenceVm.aiEnabled ? Theme.intelligenceAccent : Theme.info
-                }
-                Item { Layout.fillWidth: true }
-            }
-
-            NexoraButton {
-                Layout.fillWidth: true
-                text: intelligenceVm.aiEnabled ? "Gestionar motor IA en Ajustes" : "Configurar IA en Ajustes →"
-                variant: intelligenceVm.aiEnabled ? "secondary" : "primary"
-                onClicked: {
-                    drawer.closeRequested()
-                    intelligenceVm.openAiSettings()
-                }
-            }
+            Layout.fillHeight: true
+            compactMode: true
         }
-
-        Item { Layout.fillHeight: true }
     }
 }

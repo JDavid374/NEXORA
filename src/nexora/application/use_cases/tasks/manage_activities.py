@@ -91,6 +91,10 @@ class ManageActivitiesUseCase:
         with self._uow_factory() as uow:
             return uow.tasks_repo.get_activity(int(activity_id))
 
+    def get_plan_version(self, version_id: int) -> Any:
+        with self._uow_factory() as uow:
+            return uow.tasks_repo.get_plan_version(int(version_id))
+
     def list_subjects(self) -> list[dict[str, Any]]:
         with self._uow_factory() as uow:
             return list(uow.tasks_repo.list_subjects_catalog())

@@ -7,6 +7,7 @@ from typing import Protocol, Self
 
 from nexora.application.ports.repositories import (
     AcademicRepositoryPort,
+    AssisGoRepositoryPort,
     CalendarRepositoryPort,
     IntelligenceRepositoryPort,
     ScheduleRepositoryPort,
@@ -35,6 +36,9 @@ class UnitOfWorkPort(Protocol):
 
     @property
     def sync_repo(self) -> SyncRepositoryPort: ...
+
+    @property
+    def assisgo_repo(self) -> AssisGoRepositoryPort: ...
 
     def __enter__(self) -> Self: ...
 

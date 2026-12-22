@@ -1,0 +1,666 @@
+"""ViewModel MVVM transversal para NEXORA AssisGo (Fase 7)."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+
+from nexora.application.dto.assisgo_dto import (
+    AssisGoTurnResult,
+    ConfirmAssisGoOperationCommand,
+    ConfirmAssisGoOperationResult,
+    SendAssisGoMessageCommand,
+)
+from nexora.application.ports.ai_provider_port import AssisGoAIServicePort
+from nexora.application.use_cases.assisgo.confirm_assistant_op import (
+    ConfirmAssistantOpUseCase,
+)
+from nexora.application.use_cases.assisgo.execute_assisgo_turn import (
+    ExecuteAssisGoTurnUseCase,
+)
+from nexora.application.use_cases.assisgo.manage_conversations import (
+    ManageAssisGoConversationsUseCase,
+)
+from nexora.domain.entities.assisgo import (
+    AssisGoAttachmentContext,
+    AssisGoContextRef,
+    Conversacion,
+    MensajeConversacion,
+    OperacionAsistente,
+)
+from nexora.domain.enums.domain_enums import (
+    AssisGoToolPermission,
+    NotificationLevel,
+)
+from nexora.domain.exceptions.errors import NexoraError
+from nexora.infrastructure.configuration.schema import NexoraConfig
+from nexora.infrastructure.configuration.snapshots import build_daily_load_settings_snapshot
+from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
+from nexora.presentation.navigation.router import AppRouter
+from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
+from nexora.presentation.viewmodels.base_viewmodel import BaseViewModel, WorkerPool
+from nexora.presentation.viewmodels.tasks_vm import build_margin_policy_table
+
+logger = logging.getLogger("nexora.presentation.assisgo_vm")
+
+
+def _conv_to_dict(c: Conversacion) -> dict[str, Any]:
+    return {
+        "id": int(c.id or -1),
+        "titulo": c.titulo,
+        "contexto_modulo": c.contexto_modulo,
+        "tokens_acumulados": int(c.tokens_acumulados),
+        "updated_at": c.updated_at.strftime("%d/%m %H:%M"),
+    }
+
+
+def _msg_to_dict(m: MensajeConversacion) -> dict[str, Any]:
+    return {
+        "id": int(m.id or -1),
+        "rol": m.rol.value,
+        "contenido": m.contenido,
+        "tokens_total": int(m.tokens_in + m.tokens_out),
+        "proveedor": m.proveedor,
+        "modelo": m.modelo,
+        "hora": m.created_at.strftime("%H:%M"),
+    }
+
+
+def _op_to_dict(op: OperacionAsistente) -> dict[str, Any]:
+    preview = dict(op.preview)
+    before_items = [
+        {"key": str(k), "value": str(v)}
+        for k, v in (preview.get("before") or {}).items()
+    ]
+    after_items = [
+        {"key": str(k), "value": str(v)}
+        for k, v in (preview.get("after") or {}).items()
+    ]
+    return {
+        "id": int(op.id or -1),
+        "mensaje_id": int(op.mensaje_id or -1),
+        "tool_name": op.tool_name,
+        "estado": op.estado.value,
+        "title": str(preview.get("title") or op.tool_name),
+        "summary": str(preview.get("summary") or ""),
+        "before_items": before_items,
+        "after_items": after_items,
+        "danger": bool(preview.get("danger", False)),
+        "result_summary": str(
+            op.resultado.get("summary")
+            or op.resultado.get("stale_reason")
+            or op.resultado.get("error")
+            or ""
+        ),
+    }
+
+
+def _build_margin_table(cfg: NexoraConfig) -> Any:
+    return build_margin_policy_table(cfg)
+
+
+class AssisGoViewModel(BaseViewModel):
+    """Gestiona conversaciones, streaming SSE, tarjetas de confirmacion y context_ref de AssisGo."""
+
+    aiStateChanged = Signal()
+    conversationsChanged = Signal()
+    messagesChanged = Signal()
+    operationsChanged = Signal()
+    streamingChanged = Signal()
+    contextRefChanged = Signal()
+    attachmentsChanged = Signal()
+    latestReminderChanged = Signal()
+    usageNoticeRequired = Signal(str)
+    _streamChunkBridge = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        execute_turn_uc: ExecuteAssisGoTurnUseCase,
+        confirm_op_uc: ConfirmAssistantOpUseCase,
+        manage_convs_uc: ManageAssisGoConversationsUseCase,
+        ai_service: AssisGoAIServicePort,
+        config_getter: Callable[[], NexoraConfig],
+        router: AppRouter,
+        shell_vm: AppShellViewModel,
+        notifier: InAppNotifier,
+        worker_pool: WorkerPool,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(worker_pool=worker_pool, parent=parent)
+        self._execute_turn_uc = execute_turn_uc
+        self._confirm_op_uc = confirm_op_uc
+        self._manage_convs_uc = manage_convs_uc
+        self._ai_service = ai_service
+        self._config_getter = config_getter
+        self._router = router
+        self._shell_vm = shell_vm
+        self._notifier = notifier
+
+        self._conversations: list[dict[str, Any]] = []
+        self._active_conversation_id: int = -1
+        self._active_conversation_title: str = "Nueva conversación"
+        self._messages: list[dict[str, Any]] = []
+        self._write_operations: list[dict[str, Any]] = []
+
+        self._is_streaming: bool = False
+        self._streaming_text: str = ""
+        self._cancel_event = threading.Event()
+        self._pending_prompt_after_notice: str = ""
+
+        self._active_context_ref: AssisGoContextRef | None = None
+        self._latest_reminder: dict[str, Any] = {}
+        self._attachments: list[AssisGoAttachmentContext] = []
+
+        self._streamChunkBridge.connect(self._append_stream_chunk)
+        self._router.currentModuleChanged.connect(self.aiStateChanged.emit)
+
+        self.refreshAll()
+
+    # --- Propiedades de estado IA ---
+
+    @Property(bool, notify=aiStateChanged)
+    def aiEnabled(self) -> bool:
+        return bool(self._ai_service.ai_enabled)
+
+    @Property(str, notify=aiStateChanged)
+    def aiMode(self) -> str:
+        return str(self._ai_service.mode.value)
+
+    @Property(str, notify=aiStateChanged)
+    def activeProviderLabel(self) -> str:
+        return str(self._ai_service.active_provider_label)
+
+    @Property(str, notify=aiStateChanged)
+    def activeModelName(self) -> str:
+        return str(self._ai_service.active_model_name)
+
+    @Property(bool, notify=aiStateChanged)
+    def needsUsageNotice(self) -> bool:
+        return bool(self._ai_service.needs_usage_notice())
+
+    @Property(str, notify=aiStateChanged)
+    def usageNoticeMessage(self) -> str:
+        return str(self._ai_service.usage_notice_message())
+
+    @Property(list, notify=aiStateChanged)
+    def quickSuggestions(self) -> list[str]:
+        mod = self._router.currentModule
+        if mod == "tasks":
+            return [
+                "¿Qué actividades tengo pendientes esta semana?",
+                "¿Cuál es mi próxima entrega más urgente?",
+                "Prepárame una actividad de taller para el viernes",
+            ]
+        if mod == "planner":
+            return [
+                "Resume mi horario de clases de esta semana",
+                "¿Qué huecos libres tengo mañana para estudiar?",
+                "¿Cómo está mi carga diaria hoy y mañana?",
+            ]
+        if mod == "sync":
+            return [
+                "¿Cómo está el estado de mis calendarios sincronizados?",
+                "Sincroniza mis suscripciones externas",
+                "Busca mis eventos de los próximos 5 días",
+            ]
+        return [
+            "¿Qué tengo pendiente hoy y esta semana?",
+            "¿Qué huecos libres tengo mañana?",
+            "Explícame mis recomendaciones activas",
+        ]
+
+    # --- Propiedades de conversacion, mensajes, operaciones y streaming ---
+
+    @Property(list, notify=conversationsChanged)
+    def conversations(self) -> list[dict[str, Any]]:
+        return list(self._conversations)
+
+    @Property(int, notify=conversationsChanged)
+    def activeConversationId(self) -> int:
+        return int(self._active_conversation_id)
+
+    @Property(str, notify=conversationsChanged)
+    def activeConversationTitle(self) -> str:
+        return self._active_conversation_title
+
+    @Property(list, notify=messagesChanged)
+    def messages(self) -> list[dict[str, Any]]:
+        return list(self._messages)
+
+    @Property(list, notify=operationsChanged)
+    def writeOperations(self) -> list[dict[str, Any]]:
+        return list(self._write_operations)
+
+    @Property(int, notify=operationsChanged)
+    def pendingConfirmationCount(self) -> int:
+        return sum(1 for op in self._write_operations if op.get("estado") == "pending_confirmation")
+
+    @Property(bool, notify=streamingChanged)
+    def isStreaming(self) -> bool:
+        return self._is_streaming
+
+    @Property(str, notify=streamingChanged)
+    def streamingText(self) -> str:
+        return self._streaming_text
+
+    # --- Contexto implicito de recordatorios y adjuntos ---
+
+    @Property(bool, notify=contextRefChanged)
+    def hasContextRef(self) -> bool:
+        return self._active_context_ref is not None
+
+    @Property(str, notify=contextRefChanged)
+    def contextRefLabel(self) -> str:
+        if self._active_context_ref is None:
+            return ""
+        extra = (
+            f" · {self._active_context_ref.horario_o_entrega}"
+            if self._active_context_ref.horario_o_entrega
+            else ""
+        )
+        return f"{self._active_context_ref.titulo}{extra}"
+
+    @Property(bool, notify=latestReminderChanged)
+    def hasLatestReminder(self) -> bool:
+        return bool(self._latest_reminder)
+
+    @Property(str, notify=latestReminderChanged)
+    def latestReminderTitle(self) -> str:
+        return str(self._latest_reminder.get("titulo") or "")
+
+    @Property(list, notify=attachmentsChanged)
+    def attachedFiles(self) -> list[dict[str, str]]:
+        return [{"filename": a.filename, "kind": a.kind} for a in self._attachments]
+
+    # --- Acciones y Slots ---
+
+    @Slot()
+    def refreshAiState(self) -> None:
+        self.aiStateChanged.emit()
+
+    @Slot()
+    def refreshAll(self) -> None:
+        convs = self._manage_convs_uc.list_conversations(limit=30)
+        self._conversations = [_conv_to_dict(c) for c in convs]
+        if self._active_conversation_id > 0:
+            exists = any(c["id"] == self._active_conversation_id for c in self._conversations)
+            if not exists:
+                self._active_conversation_id = -1
+        if self._active_conversation_id <= 0 and self._conversations:
+            self._active_conversation_id = int(self._conversations[0]["id"])
+        self._load_active_conversation()
+        self.conversationsChanged.emit()
+        self.aiStateChanged.emit()
+
+    def _load_active_conversation(self) -> None:
+        if self._active_conversation_id <= 0:
+            self._active_conversation_title = "Nueva conversación"
+            self._messages = []
+            self._write_operations = []
+            self.messagesChanged.emit()
+            self.operationsChanged.emit()
+            return
+        detail = self._manage_convs_uc.get_conversation_detail(self._active_conversation_id)
+        if detail is None:
+            self._active_conversation_id = -1
+            self._active_conversation_title = "Nueva conversación"
+            self._messages = []
+            self._write_operations = []
+        else:
+            self._active_conversation_title = detail.conversation.titulo
+            self._messages = [_msg_to_dict(m) for m in detail.messages]
+            self._write_operations = [
+                _op_to_dict(op)
+                for op in detail.operations
+                if op.tipo_permiso == AssisGoToolPermission.WRITE
+            ]
+        self.messagesChanged.emit()
+        self.operationsChanged.emit()
+
+    @Slot()
+    def newConversation(self) -> None:
+        self._active_conversation_id = -1
+        self._active_conversation_title = "Nueva conversación"
+        self._messages = []
+        self._write_operations = []
+        self._streaming_text = ""
+        self.conversationsChanged.emit()
+        self.messagesChanged.emit()
+        self.operationsChanged.emit()
+        self.streamingChanged.emit()
+
+    @Slot(int)
+    def selectConversation(self, conversation_id: int) -> None:
+        self._active_conversation_id = int(conversation_id)
+        self._load_active_conversation()
+        self.conversationsChanged.emit()
+
+    @Slot(int)
+    def deleteConversation(self, conversation_id: int) -> None:
+        cid = int(conversation_id)
+        if cid <= 0:
+            return
+        self._manage_convs_uc.delete_conversation(cid)
+        if self._active_conversation_id == cid:
+            self._active_conversation_id = -1
+        self.refreshAll()
+
+    @Slot()
+    def openAiSettings(self) -> None:
+        self._router.setSubTab("settings", 3)
+        self._router.navigate("settings")
+
+    @Slot()
+    def acknowledgeUsageNoticeAndSendPending(self) -> None:
+        self._ai_service.acknowledge_usage_notice()
+        self.aiStateChanged.emit()
+        pending = self._pending_prompt_after_notice
+        self._pending_prompt_after_notice = ""
+        if pending:
+            self.sendMessage(pending)
+
+    @Slot(str, int, str, str)
+    def attachContextRef(
+        self,
+        entity_type: str,
+        entity_id: int,
+        title: str,
+        schedule_or_due: str = "",
+    ) -> None:
+        try:
+            self._active_context_ref = AssisGoContextRef(
+                entidad_tipo=entity_type,
+                entidad_id=int(entity_id),
+                titulo=title.strip() or "Elemento seleccionado",
+                horario_o_entrega=schedule_or_due.strip(),
+            )
+            self.contextRefChanged.emit()
+        except NexoraError as exc:
+            logger.warning("ContextRef inválido ignorado: %s", exc)
+
+    @Slot()
+    def clearContextRef(self) -> None:
+        if self._active_context_ref is not None:
+            self._active_context_ref = None
+            self.contextRefChanged.emit()
+
+    @Slot(str, int, str, str)
+    def openFromReminder(
+        self,
+        entity_type: str,
+        entity_id: int,
+        title: str,
+        schedule_or_due: str = "",
+    ) -> None:
+        self.attachContextRef(entity_type, entity_id, title, schedule_or_due)
+        if not self._shell_vm.assisgoDrawerOpen:
+            self._shell_vm.toggleAssisGoDrawer()
+
+    def register_incoming_reminder(
+        self,
+        title: str,
+        message: str,
+        entity_type: str,
+        entity_id: int,
+        _reminder_key: str,
+    ) -> None:
+        """Recibe recordatorios locales del scheduler para habilitar consulta rapida contextual."""
+        self._latest_reminder = {
+            "entidad_tipo": entity_type,
+            "entidad_id": int(entity_id),
+            "titulo": message.strip() or title.strip(),
+            "horario_o_entrega": title.strip(),
+        }
+        self.latestReminderChanged.emit()
+
+    @Slot()
+    def useLatestReminderAsContext(self) -> None:
+        if not self._latest_reminder:
+            return
+        self.attachContextRef(
+            str(self._latest_reminder["entidad_tipo"]),
+            int(self._latest_reminder["entidad_id"]),
+            str(self._latest_reminder["titulo"]),
+            str(self._latest_reminder["horario_o_entrega"]),
+        )
+        self._latest_reminder = {}
+        self.latestReminderChanged.emit()
+
+    @Slot()
+    def dismissLatestReminder(self) -> None:
+        if self._latest_reminder:
+            self._latest_reminder = {}
+            self.latestReminderChanged.emit()
+
+    @Slot(str)
+    def attachFile(self, file_url_or_path: str) -> None:
+        raw = file_url_or_path.strip()
+        if not raw:
+            return
+        path = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
+        try:
+            att = self._manage_convs_uc.extract_attachment_context(path)
+            self._attachments.append(att)
+            self.attachmentsChanged.emit()
+            self._notifier.notify(
+                "Adjunto listo para AssisGo",
+                f"Se incorporó «{att.filename}» al próximo mensaje.",
+                NotificationLevel.INFO,
+            )
+        except NexoraError as exc:
+            self._notifier.notify(
+                "No se pudo adjuntar el archivo",
+                str(exc),
+                NotificationLevel.WARNING,
+            )
+
+    @Slot(int)
+    def removeAttachment(self, index: int) -> None:
+        if 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+            self.attachmentsChanged.emit()
+
+    @Slot()
+    def clearAttachments(self) -> None:
+        if self._attachments:
+            self._attachments.clear()
+            self.attachmentsChanged.emit()
+
+    @Slot(str)
+    def sendMessage(self, text: str) -> None:
+        prompt = text.strip()
+        if not prompt or self._is_streaming:
+            return
+        if not self._ai_service.ai_enabled:
+            self._notifier.notify(
+                "IA desactivada",
+                "Activa IA Local o IA en la Nube en Configuración → Inteligencia Artificial para usar AssisGo.",
+                NotificationLevel.WARNING,
+            )
+            return
+        if self._ai_service.needs_usage_notice():
+            self._pending_prompt_after_notice = prompt
+            self.usageNoticeRequired.emit(self._ai_service.usage_notice_message())
+            return
+
+        cfg = self._config_getter()
+        daily_load = build_daily_load_settings_snapshot(cfg)
+        margin_table = _build_margin_table(cfg)
+        conv_id = self._active_conversation_id if self._active_conversation_id > 0 else None
+        context_ref = self._active_context_ref
+        attachments = tuple(self._attachments)
+
+        # Limpiar chips de un solo turno tras encolar
+        self._active_context_ref = None
+        self.contextRefChanged.emit()
+        if self._attachments:
+            self._attachments.clear()
+            self.attachmentsChanged.emit()
+
+        # Mostrar de inmediato el mensaje del usuario en UI (optimista) mientras llega el stream
+        self._messages = [
+            *self._messages,
+            {
+                "id": -1,
+                "rol": "user",
+                "contenido": prompt,
+                "tokens_total": 0,
+                "proveedor": "",
+                "modelo": "",
+                "hora": "",
+            },
+        ]
+        self.messagesChanged.emit()
+
+        self._cancel_event.clear()
+        self._is_streaming = True
+        self._streaming_text = ""
+        self._set_busy(True)
+        self._set_error("")
+        self.streamingChanged.emit()
+
+        cmd = SendAssisGoMessageCommand(
+            user_message=prompt,
+            conversation_id=conv_id,
+            context_module=str(self._router.currentModule),
+            context_ref=context_ref,
+            attachments=attachments,
+            daily_load=daily_load,
+            margin_table=margin_table,
+            timezone_name=cfg.locale.timezone,
+            stream=True,
+        )
+
+        def _worker() -> AssisGoTurnResult:
+            return self._execute_turn_uc.execute(
+                cmd,
+                on_text_chunk=lambda ch: self._streamChunkBridge.emit(ch),
+                cancel_check=self._cancel_event.is_set,
+            )
+
+        self._worker_pool.submit(
+            _worker,
+            on_success=self._on_turn_finished,
+            on_error=self._on_turn_error,
+        )
+
+    @Slot()
+    def cancelStreaming(self) -> None:
+        if self._is_streaming:
+            self._cancel_event.set()
+
+    def _append_stream_chunk(self, chunk: str) -> None:
+        if not self._is_streaming:
+            return
+        self._streaming_text += chunk
+        self.streamingChanged.emit()
+
+    def _on_turn_finished(self, result: AssisGoTurnResult) -> None:
+        self._is_streaming = False
+        self._streaming_text = ""
+        self._set_busy(False)
+        self.streamingChanged.emit()
+
+        if result.needs_usage_notice:
+            self.usageNoticeRequired.emit(result.usage_notice_message)
+            self._load_active_conversation()
+            return
+        if result.blocked_reason:
+            self._set_error(result.blocked_reason)
+            self._notifier.notify("AssisGo", result.blocked_reason, NotificationLevel.WARNING)
+            self._load_active_conversation()
+            return
+
+        if result.conversation is not None and result.conversation.id is not None:
+            self._active_conversation_id = int(result.conversation.id)
+        self.refreshAll()
+
+    def _on_turn_error(self, error_msg: str) -> None:
+        self._is_streaming = False
+        self._streaming_text = ""
+        self._set_busy(False)
+        self._set_error(error_msg)
+        self.streamingChanged.emit()
+        self._load_active_conversation()
+        self._notifier.notify("Error en AssisGo", error_msg, NotificationLevel.ERROR)
+
+    @Slot(int)
+    def confirmOperation(self, operation_id: int) -> None:
+        if self.busy:
+            return
+        cfg = self._config_getter()
+        cmd = ConfirmAssisGoOperationCommand(
+            operation_id=int(operation_id),
+            daily_load=build_daily_load_settings_snapshot(cfg),
+            margin_table=_build_margin_table(cfg),
+            timezone_name=cfg.locale.timezone,
+        )
+        self._set_busy(True)
+
+        def _worker() -> ConfirmAssisGoOperationResult:
+            return self._confirm_op_uc.confirm(cmd)
+
+        def _done(res: ConfirmAssisGoOperationResult) -> None:
+            self._set_busy(False)
+            self._load_active_conversation()
+            if res.executed:
+                self._notifier.notify(
+                    "Acción confirmada",
+                    res.summary_message,
+                    NotificationLevel.SUCCESS,
+                )
+            elif res.stale_or_expired:
+                self._notifier.notify(
+                    "Propuesta desactualizada",
+                    res.summary_message,
+                    NotificationLevel.WARNING,
+                )
+            else:
+                self._notifier.notify(
+                    "Acción no aplicada",
+                    res.summary_message,
+                    NotificationLevel.ERROR,
+                )
+
+        def _err(msg: str) -> None:
+            self._set_busy(False)
+            self._notifier.notify("Error al confirmar", msg, NotificationLevel.ERROR)
+
+        self._worker_pool.submit(_worker, on_success=_done, on_error=_err)
+
+    @Slot(int)
+    def rejectOperation(self, operation_id: int) -> None:
+        try:
+            self._confirm_op_uc.reject(int(operation_id))
+            self._load_active_conversation()
+            self._notifier.notify(
+                "Propuesta cancelada",
+                "No se realizó ningún cambio en tus datos.",
+                NotificationLevel.INFO,
+            )
+        except NexoraError as exc:
+            self._notifier.notify("Error", str(exc), NotificationLevel.ERROR)
+
+    @Slot(int)
+    def regenerateOperation(self, operation_id: int) -> None:
+        cfg = self._config_getter()
+        try:
+            self._confirm_op_uc.regenerate_preview(
+                int(operation_id),
+                daily_load=build_daily_load_settings_snapshot(cfg),
+                timezone_name=cfg.locale.timezone,
+            )
+            self._load_active_conversation()
+            self._notifier.notify(
+                "Propuesta regenerada",
+                "Se generó una tarjeta actualizada con el estado vigente.",
+                NotificationLevel.INFO,
+            )
+        except NexoraError as exc:
+            self._notifier.notify("No se pudo regenerar", str(exc), NotificationLevel.WARNING)

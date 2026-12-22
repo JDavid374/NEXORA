@@ -44,7 +44,7 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "v1.2.1 · Fase 6 Sync"
+                text: "v1.3 · Fase 6 Sync"
                 tone: Theme.syncAccent
             }
 

@@ -42,7 +42,7 @@ from nexora.infrastructure.persistence.database.orm_models import (
 )
 from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 
-HEAD_REVISION = "20261216_0012"
+HEAD_REVISION = "20261221_0013"
 EXPECTED_NON_ORM_ARCHIVE_TABLES: frozenset[str] = frozenset(
     {
         "sync_legacy_0011_conexiones_archive",
@@ -817,8 +817,8 @@ def test_full_chain_0001_to_head_preserves_all_phase_columns_and_0009_drafts(
     tables_with_drafts = ALL_PHASE0_TO_2_TABLES + ("borradores_generacion_horario",)
     snap_with_drafts = _snapshot_tables(db_path, tables_with_drafts)
 
-    # 5. Verificar individualmente cada revision posterior a 0009 (0010, 0011 y 0012/head)
-    for rev in ("20261214_0010", "20261216_0011", HEAD_REVISION):
+    # 5. Verificar individualmente cada revision posterior a 0009 (0010, 0011, 0012 y 0013/head)
+    for rev in ("20261214_0010", "20261216_0011", "20261216_0012", HEAD_REVISION):
         run_safe_migrations(db_path, backups_dir, target_revision=rev)
         verify_sqlite_integrity(db_path)
         assert _get_alembic_version(db_path) == rev

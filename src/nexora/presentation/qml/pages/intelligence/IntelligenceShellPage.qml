@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import themes 1.0
 import components 1.0
+import "../assisgo"
 
 Item {
     id: root
@@ -11,7 +12,7 @@ Item {
         if (appRouter)
             appRouter.setSubTab("intelligence", activeTab)
     }
-    readonly property var tabs: ["Recomendaciones", "Productividad", "Simulador What-If", "Estado IA"]
+    readonly property var tabs: ["Recomendaciones", "Productividad", "Simulador What-If", "Estado IA", "AssisGo"]
 
     // Estado del Simulador What-If (Tab 2)
     property int whatIfMode: 0  // 0: swap_group | 1: move_deadline | 2: insert_hypothetical
@@ -863,6 +864,15 @@ Item {
 
                     Item { height: 12 }
                 }
+            }
+
+            // =====================================================================
+            // TAB 4: NEXORA ASSISGO (VISTA EXPANDIDA DENTRO DE INTELLIGENCE)
+            // =====================================================================
+            AssisGoChatPanel {
+                anchors.fill: parent
+                visible: root.activeTab === 4
+                compactMode: false
             }
         }
     }

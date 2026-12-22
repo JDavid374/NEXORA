@@ -10,6 +10,7 @@ from typing import Any
 
 from nexora.application.ports.ai_provider_port import (
     DEFAULT_NEXORA_SYSTEM_PROMPT,
+    AIChatCompletionResponse,
     AIPlanProposalSchema,
     AIProviderCallConfig,
     AIProviderPort,
@@ -173,6 +174,34 @@ class IntelligenceAIService:
     @property
     def ai_enabled(self) -> bool:
         return self.mode != AIMode.DISABLED
+
+    @property
+    def is_eco_local_profile(self) -> bool:
+        if self.mode != AIMode.LOCAL_SIDECAR:
+            return False
+        status = self._local_sidecar.get_status(self.intelligence_config.local_ram_profile)
+        return status.effective_profile == LocalRamProfile.ECO
+
+    @property
+    def active_provider_label(self) -> str:
+        cfg = self.intelligence_config
+        if cfg.mode == AIMode.DISABLED:
+            return "Desactivada"
+        if cfg.mode == AIMode.LOCAL_SIDECAR:
+            return "IA Local (llama.cpp)"
+        preset = resolve_cloud_preset(cfg.cloud_provider)
+        return cfg.cloud_connection_name.strip() or preset.label
+
+    @property
+    def active_model_name(self) -> str:
+        cfg = self.intelligence_config
+        if cfg.mode == AIMode.DISABLED:
+            return ""
+        if cfg.mode == AIMode.LOCAL_SIDECAR:
+            status = self._local_sidecar.get_status(cfg.local_ram_profile)
+            return status.model_spec.model_id
+        preset = resolve_cloud_preset(cfg.cloud_provider)
+        return cfg.cloud_model.strip() or preset.default_model
 
     def _persist_intelligence(self, updated: IntelligenceConfig) -> IntelligenceConfig:
         cfg = self._config_getter()
@@ -831,3 +860,68 @@ class IntelligenceAIService:
             msg = redact_secrets(str(exc))
             logger.warning("Fallback determinista en enrich_recommendations: %s", msg)
             return recommendations, f"Recomendaciones calculadas deterministicamente (IA omitida: {msg})."
+
+    # --- Fase 7: Paso conversacional AssisGo (tool-calling + streaming SSE + budget guard) ---
+
+    def chat_turn_step(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        max_tokens: int = 900,
+        stream: bool = True,
+        on_text_chunk: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> tuple[AIChatCompletionResponse, str, str]:
+        """Ejecuta un paso conversacional de AssisGo con tool-calling y streaming SSE.
+
+        Respeta:
+        - Bloqueo de presupuesto mensual solo para Cloud (AUD4-F04; Local nunca bloqueado por cuota Cloud).
+        - Sidecar local llama-server con --jinja y pausa del timer de inactividad durante inferencia.
+        - Contabilidad de tokens y redaccion Zero-Leak de errores.
+        """
+        if not self.ai_enabled:
+            raise AIProviderError(
+                "AssisGo requiere tener IA activa (IA Local o IA en la Nube). "
+                "Actívala desde Configuración → Inteligencia Artificial."
+            )
+
+        self._assert_budget_for_active_mode()
+        call_cfg = self._build_active_call_config()
+
+        with self._sidecar_request_scope(call_cfg):
+            response = self._provider.chat_with_tools(
+                call_cfg,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                max_tokens=max_tokens,
+                stream=stream,
+                on_text_chunk=on_text_chunk,
+                cancel_check=cancel_check,
+            )
+
+        usage = response.usage
+        # Si un proveedor en streaming no envio bloque `usage`, estimamos conservadoramente (>0)
+        prompt_t = usage.prompt_tokens
+        comp_t = usage.completion_tokens
+        total_t = usage.total_tokens
+        if total_t == 0 and (response.content or response.tool_calls):
+            est_prompt = max(1, sum(len(str(m.get("content") or "")) for m in messages) // 4)
+            est_comp = max(
+                1,
+                (len(response.content) + sum(len(tc.arguments_json) for tc in response.tool_calls))
+                // 4,
+            )
+            prompt_t = est_prompt
+            comp_t = est_comp
+            total_t = est_prompt + est_comp
+
+        self._record_usage_and_touch(
+            call_cfg,
+            "assisgo_chat_turn",
+            prompt_t,
+            comp_t,
+            total_t,
+        )
+        return response, call_cfg.provider_id, call_cfg.model
