@@ -588,7 +588,17 @@ class AssisGoViewModel(BaseViewModel):
         self._set_error(error_msg)
         self.streamingChanged.emit()
         self._load_active_conversation()
-        self._notifier.notify("Error en AssisGo", error_msg, NotificationLevel.ERROR)
+
+        low = error_msg.lower()
+        if any(tok in low for tok in ("429", "402", "cuota", "saldo", "presupuesto", "límite temporal")):
+            title, level = "Límite o cuota de IA", NotificationLevel.WARNING
+        elif any(tok in low for tok in ("contexto", "413", "tamaño máximo")):
+            title, level = "Mensaje o contexto muy largo", NotificationLevel.WARNING
+        elif any(tok in low for tok in ("sin conexión", "internet", "tiempo de espera", "408", "504")):
+            title, level = "Conexión con IA interrumpida", NotificationLevel.WARNING
+        else:
+            title, level = "Error en AssisGo", NotificationLevel.ERROR
+        self._notifier.notify(title, error_msg, level)
 
     @Slot(int)
     def confirmOperation(self, operation_id: int) -> None:

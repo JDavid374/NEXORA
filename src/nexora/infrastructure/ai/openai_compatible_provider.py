@@ -39,7 +39,210 @@ _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IG
 
 
 class AIProviderError(DomainError):
-    """Error controlado del proveedor de IA con redaccion segura de secretos."""
+    """Error controlado del proveedor de IA con redaccion segura de secretos y metadatos HTTP."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "AI_PROVIDER_ERROR",
+        status_code: int | None = None,
+        error_kind: str = "error",
+        retry_after_seconds: int | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.status_code = status_code
+        self.error_kind = error_kind
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _extract_error_fields(body_text: str) -> tuple[str, str, str]:
+    """Extrae (message, code, err_type) redactados desde el cuerpo JSON de error del proveedor."""
+    raw = (body_text or "").strip()
+    if not raw:
+        return "", "", ""
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return redact_secrets(raw[:200]), "", ""
+    if not isinstance(parsed, dict):
+        return "", "", ""
+    err_obj = parsed.get("error")
+    if isinstance(err_obj, dict):
+        msg = str(err_obj.get("message") or "").strip()
+        err_code = str(err_obj.get("code") or err_obj.get("status") or "").strip()
+        err_type = str(err_obj.get("type") or "").strip()
+        return redact_secrets(msg[:240]), err_code.lower(), err_type.lower()
+    if isinstance(err_obj, str):
+        return redact_secrets(err_obj.strip()[:240]), "", ""
+    return "", "", ""
+
+
+def _parse_retry_after_seconds(
+    headers: httpx.Headers | dict[str, str] | None,
+    body_text: str = "",
+) -> int | None:
+    if headers is not None:
+        raw_ra = headers.get("retry-after") or headers.get("Retry-After")
+        if raw_ra:
+            try:
+                val = int(float(str(raw_ra).strip()))
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body_text or "")
+    if m:
+        try:
+            return max(1, int(float(m.group(1))))
+        except ValueError:
+            pass
+    return None
+
+
+def _build_provider_http_error(
+    status_code: int,
+    body_text: str = "",
+    headers: httpx.Headers | dict[str, str] | None = None,
+) -> AIProviderError:
+    """Traduce todos los codigos HTTP documentados por OpenAI/Gemini/Groq/OpenRouter/llama-server."""
+    detail, err_code, err_type = _extract_error_fields(body_text)
+    low = f"{detail} {err_code} {err_type}".lower()
+    suffix = f" ({detail})" if detail else ""
+
+    if status_code == 400:
+        if any(
+            tok in low
+            for tok in (
+                "context_length_exceeded",
+                "exceeds the available context size",
+                "maximum context length",
+                "too many tokens",
+                "max_tokens_exceeded",
+                "string_too_long",
+            )
+        ):
+            return AIProviderError(
+                "La conversación o adjunto superó el límite de contexto del modelo. "
+                "Inicia un nuevo chat o acorta el mensaje.",
+                code="AI_CONTEXT_EXCEEDED",
+                status_code=400,
+                error_kind="warning",
+            )
+        return AIProviderError(
+            f"La solicitud fue rechazada por el proveedor de IA (HTTP 400){suffix}.",
+            code="AI_BAD_REQUEST",
+            status_code=400,
+            error_kind="error",
+        )
+
+    if status_code == 401:
+        return AIProviderError(
+            "API Key inválida, revocada o vencida (HTTP 401). "
+            "Revísala en Configuración → Inteligencia Artificial.",
+            code="AI_UNAUTHORIZED",
+            status_code=401,
+            error_kind="error",
+        )
+
+    if status_code == 402:
+        return AIProviderError(
+            "Saldo agotado o límite de gasto alcanzado en tu cuenta del proveedor (HTTP 402). "
+            "Recarga saldo o cambia a un modelo gratuito.",
+            code="AI_PAYMENT_REQUIRED",
+            status_code=402,
+            error_kind="warning",
+        )
+
+    if status_code == 403:
+        return AIProviderError(
+            f"Acceso bloqueado por permisos, región o filtro de seguridad del proveedor (HTTP 403){suffix}.",
+            code="AI_FORBIDDEN",
+            status_code=403,
+            error_kind="error",
+        )
+
+    if status_code == 404:
+        return AIProviderError(
+            "El modelo o endpoint seleccionado no existe o ya no está disponible (HTTP 404). "
+            "Elige otro modelo en Configuración → Inteligencia Artificial.",
+            code="AI_MODEL_NOT_FOUND",
+            status_code=404,
+            error_kind="error",
+        )
+
+    if status_code in (408, 504):
+        return AIProviderError(
+            f"El proveedor de IA tardó demasiado en responder (HTTP {status_code}). "
+            "Intenta nuevamente o acorta la consulta.",
+            code="AI_TIMEOUT",
+            status_code=status_code,
+            error_kind="warning",
+        )
+
+    if status_code == 413:
+        return AIProviderError(
+            "El mensaje o archivo adjunto supera el tamaño máximo permitido por el proveedor (HTTP 413). "
+            "Inicia un nuevo chat o reduce el adjunto.",
+            code="AI_PAYLOAD_TOO_LARGE",
+            status_code=413,
+            error_kind="warning",
+        )
+
+    if status_code == 422:
+        return AIProviderError(
+            f"El modelo seleccionado no soporta alguno de los parámetros enviados (HTTP 422){suffix}.",
+            code="AI_UNPROCESSABLE_ENTITY",
+            status_code=422,
+            error_kind="error",
+        )
+
+    if status_code == 429:
+        retry_after = _parse_retry_after_seconds(headers, body_text)
+        if any(
+            tok in low
+            for tok in (
+                "credit_balance_exhausted",
+                "insufficient_quota",
+                "billing",
+                "daily",
+                "per day",
+                "rpd",
+                "tpd",
+            )
+        ):
+            return AIProviderError(
+                "Cuota diaria o saldo del proveedor agotado (HTTP 429). "
+                "Espera al reinicio de cuota, cambia de modelo o revisa tu cuenta.",
+                code="AI_QUOTA_EXHAUSTED",
+                status_code=429,
+                error_kind="warning",
+                retry_after_seconds=retry_after,
+            )
+        wait_hint = f" Intenta de nuevo en ~{retry_after} s." if retry_after else " Intenta de nuevo en unos momentos."
+        return AIProviderError(
+            f"Límite temporal de solicitudes/tokens alcanzado en el proveedor (HTTP 429).{wait_hint}",
+            code="AI_RATE_LIMITED",
+            status_code=429,
+            error_kind="warning",
+            retry_after_seconds=retry_after,
+        )
+
+    if status_code in (500, 502, 503):
+        return AIProviderError(
+            f"El servicio del proveedor de IA está saturado o con fallos temporales (HTTP {status_code}). "
+            "Intenta nuevamente en unos segundos.",
+            code="AI_SERVER_UNAVAILABLE",
+            status_code=status_code,
+            error_kind="error",
+        )
+
+    return AIProviderError(
+        f"El proveedor de IA respondió con error HTTP {status_code}{suffix}.",
+        code="AI_HTTP_ERROR",
+        status_code=status_code,
+        error_kind="error",
+    )
 
 
 def _validate_endpoint_url(base_url: str, mode: AIMode) -> str:
@@ -179,6 +382,15 @@ class OpenAICompatibleAIProvider:
                 status_code=None,
                 message="Tiempo de espera agotado al conectar con el proveedor de IA.",
             )
+        except httpx.ConnectError:
+            return AIConnectionTestResult(
+                ok=False,
+                mode=config.mode,
+                provider=config.provider_id,
+                endpoint_checked=url,
+                status_code=None,
+                message="No hay conexión con el proveedor de IA. Verifica tu internet o la URL configurada.",
+            )
         except httpx.HTTPError as exc:
             safe_err = redact_secrets(str(exc))
             return AIConnectionTestResult(
@@ -191,26 +403,15 @@ class OpenAICompatibleAIProvider:
             )
 
         status_code = response.status_code
-        if status_code in (401, 403):
-            return AIConnectionTestResult(
-                ok=False,
-                mode=config.mode,
-                provider=config.provider_id,
-                endpoint_checked=url,
-                status_code=status_code,
-                message=(
-                    f"Credenciales rechazadas por el proveedor (HTTP {status_code}). "
-                    "Verifica tu API Key e intentalo de nuevo."
-                ),
-            )
         if status_code >= 400:
+            err = _build_provider_http_error(status_code, response.text, response.headers)
             return AIConnectionTestResult(
                 ok=False,
                 mode=config.mode,
                 provider=config.provider_id,
                 endpoint_checked=url,
                 status_code=status_code,
-                message=f"El proveedor respondio con error HTTP {status_code} al verificar la conexion.",
+                message=str(err),
             )
 
         models_detected: list[str] = []
@@ -298,27 +499,34 @@ class OpenAICompatibleAIProvider:
                     body.pop("response_format", None)
                     response = client.post(url, headers=headers, json=body)
         except httpx.TimeoutException as exc:
-            raise AIProviderError("Tiempo de espera agotado al consultar el motor de IA.") from exc
+            raise AIProviderError(
+                "Tiempo de espera agotado al consultar el motor de IA.",
+                code="AI_TIMEOUT",
+                error_kind="warning",
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise AIProviderError(
+                "Sin conexión a internet o no se pudo contactar al proveedor de IA. "
+                "Las funciones deterministas y la IA Local siguen disponibles.",
+                code="AI_NO_NETWORK",
+                error_kind="warning",
+            ) from exc
         except httpx.HTTPError as exc:
             raise AIProviderError(
-                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}",
+                code="AI_NETWORK_ERROR",
+                error_kind="warning",
             ) from exc
 
-        if response.status_code in (401, 403):
-            raise AIProviderError(
-                f"Autorizacion rechazada por el proveedor de IA (HTTP {response.status_code})."
-            )
-        if response.status_code == 429:
-            raise AIProviderError(
-                "El proveedor de IA indico limite de tasa (HTTP 429). Intenta de nuevo en unos momentos."
-            )
         if response.status_code >= 400:
-            raise AIProviderError(
-                f"El proveedor de IA respondio con error HTTP {response.status_code}."
+            raise _build_provider_http_error(
+                response.status_code, response.text, response.headers
             )
 
         try:
             payload = response.json()
+            if isinstance(payload, dict) and payload.get("error"):
+                self._raise_embedded_error(payload)
             choices = payload.get("choices") or []
             if not choices:
                 raise AIProviderError("El proveedor de IA devolvio una respuesta sin opciones.")
@@ -361,17 +569,31 @@ class OpenAICompatibleAIProvider:
             with self._create_client(config.timeout_seconds) as client:
                 response = client.post(url, headers=headers, json=body)
         except httpx.TimeoutException as exc:
-            raise AIProviderError("Tiempo de espera agotado al consultar el motor de IA.") from exc
+            raise AIProviderError(
+                "Tiempo de espera agotado al consultar el motor de IA.",
+                code="AI_TIMEOUT",
+                error_kind="warning",
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise AIProviderError(
+                "Sin conexión a internet o no se pudo contactar al proveedor de IA.",
+                code="AI_NO_NETWORK",
+                error_kind="warning",
+            ) from exc
         except httpx.HTTPError as exc:
             raise AIProviderError(
-                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}",
+                code="AI_NETWORK_ERROR",
+                error_kind="warning",
             ) from exc
 
         if response.status_code >= 400:
-            raise AIProviderError(
-                f"El proveedor de IA respondio con error HTTP {response.status_code}."
+            raise _build_provider_http_error(
+                response.status_code, response.text, response.headers
             )
         payload = response.json()
+        if isinstance(payload, dict) and payload.get("error"):
+            self._raise_embedded_error(payload)
         choices = payload.get("choices") or []
         if not choices:
             raise AIProviderError("El proveedor de IA devolvio una respuesta vacia.")
@@ -379,7 +601,25 @@ class OpenAICompatibleAIProvider:
         return content, _extract_usage(payload)
 
     @staticmethod
-    def _parse_non_stream_tool_response(payload: dict[str, Any]) -> AIChatCompletionResponse:
+    def _raise_embedded_error(payload: dict[str, Any]) -> None:
+        """Detecta errores embebidos en HTTP 200 OK (ej. fallos upstream de OpenRouter)."""
+        err = payload.get("error")
+        if not err:
+            return
+        code_num = 502
+        if isinstance(err, dict):
+            raw_code = err.get("code")
+            if isinstance(raw_code, int) and raw_code >= 400:
+                code_num = raw_code
+        raise _build_provider_http_error(
+            code_num,
+            json.dumps({"error": err}, ensure_ascii=False),
+        )
+
+    @classmethod
+    def _parse_non_stream_tool_response(cls, payload: dict[str, Any]) -> AIChatCompletionResponse:
+        if isinstance(payload, dict) and payload.get("error"):
+            cls._raise_embedded_error(payload)
         choices = payload.get("choices") or []
         if not choices:
             raise AIProviderError("El proveedor de IA devolvio una respuesta vacia.")
@@ -470,10 +710,23 @@ class OpenAICompatibleAIProvider:
         except AIProviderError:
             raise
         except httpx.TimeoutException as exc:
-            raise AIProviderError("Tiempo de espera agotado durante la respuesta de AssisGo.") from exc
+            raise AIProviderError(
+                "Tiempo de espera agotado durante la respuesta de AssisGo.",
+                code="AI_TIMEOUT",
+                error_kind="warning",
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise AIProviderError(
+                "Sin conexión a internet o no se pudo contactar al proveedor de IA. "
+                "Las funciones deterministas y la IA Local siguen disponibles.",
+                code="AI_NO_NETWORK",
+                error_kind="warning",
+            ) from exc
         except httpx.HTTPError as exc:
             raise AIProviderError(
-                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}",
+                code="AI_NETWORK_ERROR",
+                error_kind="warning",
             ) from exc
 
     def _post_chat_with_tools_sync(
@@ -487,13 +740,25 @@ class OpenAICompatibleAIProvider:
             with self._create_client(timeout_seconds) as client:
                 response = client.post(url, headers=headers, json=body)
         except httpx.TimeoutException as exc:
-            raise AIProviderError("Tiempo de espera agotado al consultar el motor de IA.") from exc
+            raise AIProviderError(
+                "Tiempo de espera agotado al consultar el motor de IA.",
+                code="AI_TIMEOUT",
+                error_kind="warning",
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise AIProviderError(
+                "Sin conexión a internet o no se pudo contactar al proveedor de IA.",
+                code="AI_NO_NETWORK",
+                error_kind="warning",
+            ) from exc
         except httpx.HTTPError as exc:
             raise AIProviderError(
-                f"Error de red al consultar IA: {redact_secrets(str(exc))}"
+                f"Error de red al consultar IA: {redact_secrets(str(exc))}",
+                code="AI_NETWORK_ERROR",
+                error_kind="warning",
             ) from exc
 
-        self._raise_for_http_error(response.status_code)
+        self._raise_for_http_error(response.status_code, response.text, response.headers)
         try:
             payload = response.json()
         except Exception as exc:
@@ -501,19 +766,13 @@ class OpenAICompatibleAIProvider:
         return self._parse_non_stream_tool_response(payload)
 
     @staticmethod
-    def _raise_for_http_error(status_code: int) -> None:
-        if status_code in (401, 403):
-            raise AIProviderError(
-                f"Autorizacion rechazada por el proveedor de IA (HTTP {status_code})."
-            )
-        if status_code == 429:
-            raise AIProviderError(
-                "El proveedor de IA indico limite de tasa (HTTP 429). Intenta de nuevo en unos momentos."
-            )
+    def _raise_for_http_error(
+        status_code: int,
+        body_text: str = "",
+        headers: httpx.Headers | dict[str, str] | None = None,
+    ) -> None:
         if status_code >= 400:
-            raise AIProviderError(
-                f"El proveedor de IA respondio con error HTTP {status_code}."
-            )
+            raise _build_provider_http_error(status_code, body_text, headers)
 
     def _consume_stream_or_json(
         self,
@@ -522,7 +781,9 @@ class OpenAICompatibleAIProvider:
         on_text_chunk: Callable[[str], None] | None,
         cancel_check: Callable[[], bool] | None,
     ) -> AIChatCompletionResponse:
-        self._raise_for_http_error(response.status_code)
+        if response.status_code >= 400:
+            err_body = response.read().decode("utf-8", errors="replace")
+            self._raise_for_http_error(response.status_code, err_body, response.headers)
         ctype = (response.headers.get("content-type") or "").lower()
         if "application/json" in ctype and "event-stream" not in ctype:
             raw = response.read()
@@ -556,6 +817,9 @@ class OpenAICompatibleAIProvider:
                 continue
             if not isinstance(chunk, dict):
                 continue
+
+            if chunk.get("error"):
+                self._raise_embedded_error(chunk)
 
             if isinstance(chunk.get("usage"), dict):
                 usage = _extract_usage(chunk)

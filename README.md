@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.0%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.0" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.1%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.1" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -45,7 +45,7 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
 
 ---
 
-## Módulos implementados (v1.3.0 · Fases 0–7)
+## Módulos implementados (v1.3.1 · Fases 0–7)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, excepciones e integración de bloques externos `EXTERNO_SYNC` de solo lectura.
@@ -54,7 +54,7 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
   - **Recomendaciones proactivas (8 reglas deterministas 100% offline)** persistidas en SQLite (`entregas_proximas`, `acumulacion_critica`, `jornadas_atrasadas`, `sobrecarga_diaria`, `bloques_libres`, `sin_plan`, `conflictos_horario`, `reorganizar_plan`).
   - **Analítica real de productividad** (horas de clase, estudio planificado vs. real acotado a la ventana semanal, exclusión de registros fuera de calendario, cumplimiento de sesiones y avance por asignatura).
   - **Simulador *What-If* en memoria** para probar cambios de grupo, nuevas fechas de entrega o actividades hipotéticas con **0 mutaciones en BD** hasta aprobación explícita y validación estricta de aplicabilidad.
-  - **IA desacoplada en 3 modos exclusivos** (*Configuración → Inteligencia Artificial*): **Desactivada (100% offline)** por defecto, **IA Local en 1 clic** (`llama-server.exe` + `Qwen 2.5 GGUF` con verificación SHA-256 fijada, auto-apagado por inactividad y consumo separado del presupuesto Cloud) o **IA en la Nube** (Google Gemini, OpenAI, Groq, OpenRouter con verificación 0-token, selector de modelos, System Prompt personalizable, confirmaciones explícitas al borrar modelos/API Keys y presupuesto mensual en `TokenBudgetGuard`).
+  - **IA desacoplada en 3 modos exclusivos** (*Configuración → Inteligencia Artificial*): **Desactivada (100% offline)** por defecto, **IA Local en 1 clic** (`llama-server.exe` + `Qwen 2.5 GGUF` con verificación SHA-256 fijada, auto-apagado por inactividad y consumo separado del presupuesto Cloud; ten en cuenta que por ejecutarse en CPU con modelos compactos 0.5B/1.5B es más limitado en razonamiento y velocidad frente a modelos en la nube) o **IA en la Nube** (Google Gemini, OpenAI, Groq, OpenRouter con verificación 0-token, guía paso a paso con acceso directo, badge de capa gratuita en Gemini/Groq, selector de modelos, System Prompt personalizable, confirmaciones explícitas al borrar modelos/API Keys, presupuesto mensual en `TokenBudgetGuard` y manejo integral de errores HTTP/cuotas).
 - **Sync y Segundo Plano (Fase 6 · sin OAuth):**
   - **Suscripciones remotas iCalendar HTTPS (`.ics` / `webcal://`)** compatibles con Google Calendar, Outlook / Microsoft 365, Apple iCloud y calendarios académicos, con guía paso a paso integrada por proveedor.
   - **Seguridad Zero-Leak y anti-SSRF:** las URLs secretas iCal se almacenan exclusivamente en el `keyring` del sistema (nunca en SQLite, JSON ni logs), con bloqueo de HTTP, credenciales incrustadas, IPs privadas/loopback/link-local y fijación DNS *fail-closed* con preservación TLS/SNI en cada salto HTTP.
@@ -62,8 +62,8 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
   - **Exportación `.ics` inteligente (`Mi Calendario - NEXORA.ics`):** estándar RFC 5545 con `VTIMEZONE`, `EXDATE`, filtrado estricto por ventana temporal y alertas `VALARM` (5 min por defecto + overrides individuales), apertura directa en el calendario del sistema y guía paso a paso para importar en Google Calendar, Outlook, Apple Calendar y Windows.
   - **Ejecución en segundo plano y recordatorios locales:** `SystemTrayController` + `LocalReminderScheduler` 100% offline con soporte de cruce de medianoche y fin de año sin disparos espurios en segmentos de continuación, deduplicación, `snooze`, pausa, respaldo in-app si no hay bandeja y cierre ordenado.
 - **NEXORA AssisGo (Fase 7 · Asistente Conversacional Transversal):**
-  - **Acceso transversal:** Drawer lateral derecho (`Tab` / `Ctrl+J` / botón superior) y vista expandida en **Intelligence → AssisGo**, con bloqueo guiado si la IA está desactivada y aviso único de consumo (`usage_notice_acknowledged`).
-  - **Streaming SSE y Tool Calling:** Ejecución sobre `AIProviderPort` (`--jinja` en sidecar local y OpenAI-compatible en nube), con fallback JSON estructurado para el perfil local `Eco (0.5B)`.
+  - **Acceso transversal:** Drawer lateral derecho (`Tab` / `Ctrl+J` / botón superior) y vista expandida en **Intelligence → AssisGo**, con burbujas responsivas y renderizado nativo **Markdown** (`Text.MarkdownText`), bloqueo guiado si la IA está desactivada y aviso único de consumo (`usage_notice_acknowledged`).
+  - **Streaming SSE, Tool Calling y errores:** Ejecución sobre `AIProviderPort` (`--jinja` en sidecar local con optimización de contexto `4096` tokens y OpenAI-compatible en nube), fallback JSON estructurado para el perfil local `Eco (0.5B)` y traducción de errores HTTP/cuotas (`400`–`504`, `Retry-After`, red) a notificaciones flotantes claras.
   - **Aislamiento estricto y confirmación *anti-stale*:** `AssisGoToolRegistry` opera exclusivamente vía casos de uso de `Application` (12 herramientas de lectura libre + 11 de escritura que generan tarjetas **Antes/Después** con `state_fingerprint` SHA-256 y TTL de 15 min antes de mutar datos).
   - **Contexto implícito y adjuntos:** Soporte de `context_ref` desde recordatorios locales sin contaminar el historial visible del chat, más lectura/condensación local de documentos, imágenes (Tesseract OCR) y transcripciones (`.srt`/`.vtt`).
 

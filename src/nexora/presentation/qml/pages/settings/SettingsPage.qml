@@ -754,6 +754,95 @@ ScrollView {
                             }
                         }
 
+                        // Guia visual paso a paso + enlace directo oficial (consistente con Sync)
+                        Rectangle {
+                            id: aiGuideBox
+                            Layout.fillWidth: true
+                            readonly property var activePreset: intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
+                            visible: Boolean(activePreset && activePreset.setupSteps && activePreset.setupSteps.length > 0)
+                            implicitHeight: aiGuideCol.implicitHeight + 20
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: Theme.border
+
+                            ColumnLayout {
+                                id: aiGuideCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 10
+                                spacing: 7
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    NexoraBadge {
+                                        text: "Paso a paso"
+                                        tone: Theme.intelligenceAccent
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Cómo obtener tu API Key en " + (aiGuideBox.activePreset ? aiGuideBox.activePreset.label : "")
+                                        font.family: Theme.fontDisplay
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: Theme.textPrimary
+                                        elide: Text.ElideRight
+                                    }
+                                    NexoraBadge {
+                                        visible: Boolean(aiGuideBox.activePreset && aiGuideBox.activePreset.freeTierBadge)
+                                        text: aiGuideBox.activePreset ? aiGuideBox.activePreset.freeTierBadge : ""
+                                        tone: (aiGuideBox.activePreset && aiGuideBox.activePreset.hasFreeTier) ? Theme.success : Theme.info
+                                    }
+                                    NexoraButton {
+                                        visible: Boolean(aiGuideBox.activePreset && aiGuideBox.activePreset.apiKeyUrl && aiGuideBox.activePreset.apiKeyUrl.length > 0)
+                                        text: "Abrir sitio oficial →"
+                                        variant: "secondary"
+                                        onClicked: {
+                                            if (aiGuideBox.activePreset && aiGuideBox.activePreset.apiKeyUrl)
+                                                Qt.openUrlExternally(aiGuideBox.activePreset.apiKeyUrl)
+                                        }
+                                    }
+                                }
+
+                                Repeater {
+                                    model: (aiGuideBox.activePreset && aiGuideBox.activePreset.setupSteps) ? aiGuideBox.activePreset.setupSteps : []
+                                    delegate: RowLayout {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Rectangle {
+                                            width: 20
+                                            height: 20
+                                            radius: 10
+                                            color: Theme.primary
+                                            Layout.alignment: Qt.AlignTop
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: String(index + 1)
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                color: Theme.primaryContrast
+                                            }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData
+                                            font.family: Theme.fontBody
+                                            font.pixelSize: 12
+                                            color: Theme.textPrimary
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8

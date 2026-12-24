@@ -621,3 +621,104 @@ def test_assisgo_cloud_budget_exhaustion_does_not_block_local_sidecar(tmp_path: 
         assert "libre de cuota Cloud" in resp.content
     finally:
         container.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "headers", "expected_code", "expected_snippet"),
+    [
+        (
+            400,
+            {"error": {"message": "request (5000 tokens) exceeds the available context size (4096 tokens)"}},
+            {},
+            "AI_CONTEXT_EXCEEDED",
+            "límite de contexto",
+        ),
+        (401, {"error": {"message": "Invalid API key"}}, {}, "AI_UNAUTHORIZED", "API Key inválida"),
+        (402, {"error": {"message": "Insufficient credits"}}, {}, "AI_PAYMENT_REQUIRED", "Saldo agotado"),
+        (403, {"error": {"message": "Region not supported"}}, {}, "AI_FORBIDDEN", "Acceso bloqueado"),
+        (404, {"error": {"message": "model_not_found"}}, {}, "AI_MODEL_NOT_FOUND", "no existe"),
+        (408, {"error": {"message": "Request timeout"}}, {}, "AI_TIMEOUT", "tardó demasiado"),
+        (413, {"error": {"message": "Payload too large"}}, {}, "AI_PAYLOAD_TOO_LARGE", "tamaño máximo"),
+        (422, {"error": {"message": "Invalid parameter"}}, {}, "AI_UNPROCESSABLE_ENTITY", "no soporta"),
+        (
+            429,
+            {"error": {"message": "Rate limit reached"}},
+            {"Retry-After": "12"},
+            "AI_RATE_LIMITED",
+            "~12 s",
+        ),
+        (
+            429,
+            {"error": {"code": "credit_balance_exhausted", "message": "No credits left"}},
+            {},
+            "AI_QUOTA_EXHAUSTED",
+            "Cuota diaria o saldo",
+        ),
+        (500, {"error": {"message": "Internal error"}}, {}, "AI_SERVER_UNAVAILABLE", "HTTP 500"),
+        (502, {"error": {"message": "Bad gateway"}}, {}, "AI_SERVER_UNAVAILABLE", "HTTP 502"),
+        (503, {"error": {"message": "Service overloaded"}}, {}, "AI_SERVER_UNAVAILABLE", "HTTP 503"),
+        (504, {"error": {"message": "Gateway timeout"}}, {}, "AI_TIMEOUT", "HTTP 504"),
+    ],
+)
+def test_openai_compatible_provider_maps_all_documented_api_errors(
+    status_code: int,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    expected_code: str,
+    expected_snippet: str,
+) -> None:
+    """Verifica el mapeo oficial de todos los codigos HTTP (400..504) y Retry-After."""
+    from nexora.infrastructure.ai.openai_compatible_provider import AIProviderError
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json=body, headers=headers)
+
+    provider = OpenAICompatibleAIProvider(transport=httpx.MockTransport(_handler))
+    cfg = AIProviderCallConfig(
+        mode=AIMode.CLOUD,
+        provider_id="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model="gemini-2.5-flash",
+        api_key="AIzaDummyKeyForTest12345",
+    )
+    with pytest.raises(AIProviderError) as exc_info:
+        provider.chat_with_tools(cfg, messages=[{"role": "user", "content": "hola"}], stream=True)
+    assert exc_info.value.code == expected_code
+    assert expected_snippet in str(exc_info.value)
+    assert "AIzaDummyKeyForTest12345" not in str(exc_info.value)
+
+
+def test_openai_compatible_provider_handles_embedded_200_error_and_connect_error() -> None:
+    """Verifica deteccion de error embebido en 200 OK (OpenRouter) y fallo sin internet (ConnectError)."""
+    from nexora.infrastructure.ai.openai_compatible_provider import AIProviderError
+
+    cfg = AIProviderCallConfig(
+        mode=AIMode.CLOUD,
+        provider_id="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        model="openai/gpt-4o-mini",
+        api_key="sk-or-v1-dummy-secret-99999",
+    )
+
+    # 1. Error embebido en HTTP 200 OK (OpenRouter upstream)
+    def _embedded_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"error": {"code": 502, "message": "Upstream provider crashed"}},
+        )
+
+    provider_emb = OpenAICompatibleAIProvider(transport=httpx.MockTransport(_embedded_handler))
+    with pytest.raises(AIProviderError) as exc_emb:
+        provider_emb.chat_with_tools(cfg, messages=[{"role": "user", "content": "hola"}], stream=False)
+    assert exc_emb.value.code == "AI_SERVER_UNAVAILABLE"
+
+    # 2. Sin red (ConnectError)
+    def _offline_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Network unreachable")
+
+    provider_off = OpenAICompatibleAIProvider(transport=httpx.MockTransport(_offline_handler))
+    with pytest.raises(AIProviderError) as exc_off:
+        provider_off.chat_with_tools(cfg, messages=[{"role": "user", "content": "hola"}], stream=True)
+    assert exc_off.value.code == "AI_NO_NETWORK"
+    assert "Sin conexión a internet" in str(exc_off.value)
+

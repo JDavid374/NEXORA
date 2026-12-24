@@ -1199,6 +1199,26 @@ Todos los proveedores (incluyendo el sidecar local y Google Gemini) operan sobre
 | **Fase 7 (v1.3)** | NEXORA AssisGo | **Sí (obligatoria)** | Reutiliza el mismo `AIProviderPort` activo de Fase 5 (`POST /chat/completions` con `tools`/`tool_choice: "auto"` + `stream: true`; `--jinja` en sidecar local + respaldo JSON-estructurado para perfil Eco 0.5B). |
 | **Fase 8 (v1.4)** | Consolidación, QA e Instalador | **No** | Cero endpoints en runtime. Instalador `PyInstaller onedir` + `Inno Setup` no embebe GGUF y preserva `%LOCALAPPDATA%\NEXORA\ai_models\`, `nexora_config.json`, `nexora.db` y `keyring` en actualizaciones. |
 
+#### 6. Matriz oficial de manejo de errores de APIs de IA y notificación en UI
+
+El adaptador unificado (`OpenAICompatibleAIProvider`) y los ViewModels que invocan IA (`AssisGoViewModel`, `TasksViewModel`, `IntelligenceViewModel`) deben interceptar y traducir **todos** los errores documentados por los proveedores soportados (OpenAI, Google Gemini `/v1beta/openai`, Groq, OpenRouter y `llama-server` local) a mensajes claros en español, **redactando siempre secretos (Zero-Leak)** y mostrándolos obligatoriamente en la **notificación flotante rectangular superior derecha (`NexoraToastHost`)** sin bloquear ni cerrar la aplicación:
+
+| Código / Condición | Proveedores | Causa documentada | Comportamiento obligatorio en NEXORA |
+|---|---|---|---|
+| **HTTP `400`** (`Bad Request` / `INVALID_ARGUMENT` / `context_length_exceeded`) | Todos + `llama-server` | Solicitud malformada, parámetro no soportado o exceso de ventana de contexto (`exceeds context size`). | No reintentar sin modificar. Mostrar toast `WARNING`/`ERROR` explicando si la conversación/adjunto excedió el límite de contexto (sugiriendo iniciar nuevo chat o reducir adjunto). |
+| **HTTP `401`** (`Unauthorized`) | OpenAI, Gemini, Groq, OpenRouter, Custom | API Key inválida, revocada, vencida o mal copiada. | No reintentar. Mostrar toast `ERROR` indicando revisar o regenerar la API Key en *Configuración → Inteligencia Artificial*. |
+| **HTTP `402`** (`Payment Required`) | OpenRouter, Groq | Saldo agotado (`$0`) o tope de gasto alcanzado en la API Key. | No reintentar. Mostrar toast `WARNING` indicando que el saldo/cuota de pago se agotó (sugiriendo recargar o usar un modelo gratuito). |
+| **HTTP `403`** (`Forbidden` / `PERMISSION_DENIED`) | Todos (Nube) | Región no soportada, modelo restringido, filtro de moderación/seguridad o API deshabilitada. | No reintentar. Mostrar toast `ERROR` indicando bloqueo por permisos, región o política de seguridad del proveedor. |
+| **HTTP `404`** (`Not Found` / `model_not_found`) | Todos (Nube) | Modelo inexistente, retirado o ruta de endpoint incorrecta. | No reintentar. Mostrar toast `ERROR` sugiriendo elegir otro modelo vigente en *Configuración → IA*. |
+| **HTTP `408`** / **`504`** / `TimeoutException` | Todos | Tiempo de espera agotado (red lenta o respuesta demasiado larga). | En `504`/timeout de red puntual, ofrecer reintento controlado o notificar en toast `WARNING` con mensaje claro de tiempo agotado. |
+| **HTTP `413`** (`Payload Too Large`) | Groq, OpenRouter, Custom | Prompt o adjunto demasiado grande para el límite del proveedor. | No reintentar. Mostrar toast `WARNING` sugiriendo acortar el mensaje o iniciar una nueva conversación. |
+| **HTTP `422`** (`Unprocessable Entity`) | Groq, OpenRouter, Custom | Parámetros semánticamente incompatibles (ej. formato/tools no soportados por ese modelo). | No reintentar con los mismos parámetros. Mostrar toast `ERROR` indicando incompatibilidad del modelo seleccionado. |
+| **HTTP `429`** (`Too Many Requests` / `RESOURCE_EXHAUSTED`) | Todos (especialmente Free Tier Gemini/Groq/OpenRouter) | Límite por minuto (RPM/TPM), límite diario (RPD/TPD) o saldo/cuota agotada (`credit_balance_exhausted`). | Distinguir si es límite temporal (RPM/TPM, respetando cabecera `Retry-After` o `retryDelay` si viene presente) vs. cuota diaria/saldo agotado. Mostrar toast `WARNING` claro indicando esperar unos segundos/minutos o revisar la cuota del proveedor. |
+| **HTTP `500`** / **`502`** / **`503`** (`INTERNAL`, `Bad Gateway`, `UNAVAILABLE`) | Todos (Nube) | Caída temporal, sobrecarga o mantenimiento del proveedor (incluyendo error embebido en `200 OK` con campo `error` en OpenRouter). | Permitir reintento acotado con backoff breve o mostrar toast `ERROR` indicando saturación temporal del proveedor externo. |
+| **Error de red / DNS / TLS** (`ConnectError`, sin internet) | Todos (Nube) | Sin conexión a internet o fallo de red local. | No crashear; mostrar toast `WARNING` indicando ausencia de conexión (y recordando que las funciones deterministas/IA Local siguen disponibles). |
+| **Presupuesto mensual interno (`TokenBudgetGuard`)** | Solo Cloud (`AUD4-F04`) | Se alcanzó el 100 % de `intelligence.monthly_token_limit` configurado por el usuario. | Bloquear llamadas Cloud y mostrar toast `WARNING` invitando a ajustar el límite en *Configuración → Inteligencia Artificial* (sin afectar IA Local). |
+| **Caída de `llama-server.exe`** | Sidecar Local | Proceso local cerrado inesperadamente o error de arranque. | Limpiar estado del sidecar, registrar detalle redactado en `nexora.log` y mostrar toast `ERROR` con acción clara. |
+
 ---
 
 ## 4.13. Plan de implementación de NEXORA AssisGo

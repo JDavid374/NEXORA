@@ -39,6 +39,7 @@ from nexora.domain.entities.assisgo import (
     OperacionAsistente,
 )
 from nexora.domain.enums.domain_enums import (
+    AIMode,
     AssisGoMessageRole,
     AssisGoOperationStatus,
     AssisGoToolPermission,
@@ -185,6 +186,7 @@ class ExecuteAssisGoTurnUseCase:
             uow.commit()
 
         assert conv.id is not None
+        is_local = self._ai_service.mode == AIMode.LOCAL_SIDECAR
         # 4. Construir contexto acotado (+ context_ref implicito invisible al historial)
         messages_payload = self._context_builder.build_messages(
             base_system_prompt=self._ai_service.get_effective_system_prompt(),
@@ -197,10 +199,11 @@ class ExecuteAssisGoTurnUseCase:
             context_ref=cmd.context_ref,
             attachments=cmd.attachments,
             eco_json_fallback=self._ai_service.is_eco_local_profile,
+            compact_context=is_local,
             reference_now=cmd.reference_now,
         )
 
-        tools_schema = self._tool_registry.get_openai_tools_schema()
+        tools_schema = self._tool_registry.get_openai_tools_schema(compact=is_local)
         pending_ops: list[OperacionAsistente] = []
         read_tools_executed: list[str] = []
         all_tool_calls_audit: list[dict[str, Any]] = []

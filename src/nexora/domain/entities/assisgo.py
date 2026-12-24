@@ -52,7 +52,7 @@ class AssisGoAttachmentContext:
     def __post_init__(self) -> None:
         if self.kind not in {"document", "image_ocr", "audio_transcript"}:
             raise DomainValidationError(
-                f"Tipo de adjunto no soportado por AssisGo v1.3: {self.kind!r}."
+                f"Tipo de adjunto no soportado por AssisGo v1.3.1: {self.kind!r}."
             )
 
 

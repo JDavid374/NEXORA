@@ -70,6 +70,7 @@ Item {
             label: "Google Calendar",
             defaultName: "Mi Google Calendar",
             color: "#2563EB",
+            portalUrl: "https://calendar.google.com",
             placeholder: "https://calendar.google.com/calendar/ical/.../private-.../basic.ics",
             tip: "Usa siempre la «Dirección secreta en formato iCal» para calendarios privados (no la dirección pública ni la URL de la barra del navegador).",
             steps: [
@@ -85,6 +86,7 @@ Item {
             label: "Outlook / Microsoft 365",
             defaultName: "Outlook Calendar",
             color: "#0E7490",
+            portalUrl: "https://outlook.live.com/calendar/",
             placeholder: "https://outlook.live.com/owa/calendar/.../calendar.ics",
             tip: "Si solo quieres que NEXORA sepa qué horas tienes ocupadas sin ver títulos detallados, elige «Puede ver cuando estoy ocupado».",
             steps: [
@@ -100,6 +102,7 @@ Item {
             label: "Apple iCloud",
             defaultName: "Calendario iCloud",
             color: "#7C3AED",
+            portalUrl: "https://www.icloud.com/calendar/",
             placeholder: "webcal://p123-caldav.icloud.com/published/2/...",
             tip: "NEXORA convierte automáticamente el prefijo webcal:// a https:// para una descarga segura.",
             steps: [
@@ -115,6 +118,7 @@ Item {
             label: "Otro enlace .ics",
             defaultName: "Calendario externo",
             color: "#0D9488",
+            portalUrl: "",
             placeholder: "https://ejemplo.edu.co/calendario/feed.ics",
             tip: "Compatible con Moodle, Canvas, Nextcloud, Proton Calendar, calendarios de festivos o cualquier enlace estándar RFC 5545 (.ics).",
             steps: [
@@ -350,6 +354,16 @@ Item {
                                         font.pixelSize: 13
                                         font.weight: Font.DemiBold
                                         color: Theme.textPrimary
+                                    }
+                                    NexoraButton {
+                                        visible: Boolean(root.providers[root.selectedProviderIndex].portalUrl && root.providers[root.selectedProviderIndex].portalUrl.length > 0)
+                                        text: "Abrir " + root.providers[root.selectedProviderIndex].label + " →"
+                                        variant: "secondary"
+                                        onClicked: {
+                                            var url = root.providers[root.selectedProviderIndex].portalUrl
+                                            if (url)
+                                                Qt.openUrlExternally(url)
+                                        }
                                     }
                                 }
 

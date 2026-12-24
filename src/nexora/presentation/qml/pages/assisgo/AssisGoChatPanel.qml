@@ -262,7 +262,8 @@ Item {
             clip: true
 
             ColumnLayout {
-                width: chatScrollView.availableWidth
+                id: chatContentCol
+                width: Math.max(0, chatScrollView.availableWidth - 10)
                 spacing: 10
 
                 // Estado vacio con sugerencias rapidas por modulo
@@ -321,53 +322,82 @@ Item {
                     }
                 }
 
-                // Burbujas conversacionales
+                // Burbujas conversacionales responsivas al ancho del panel activo
                 Repeater {
                     model: assisgoVm.messages
-                    delegate: RowLayout {
+                    delegate: Item {
+                        id: msgRow
                         required property var modelData
-                        property bool isUser: modelData.rol === "user"
+                        readonly property bool isUser: modelData.rol === "user"
+                        readonly property real maxBubbleW: Math.max(
+                            160,
+                            Math.floor(chatContentCol.width * (panel.compactMode ? 0.88 : 0.74))
+                        )
                         Layout.fillWidth: true
-                        spacing: 0
+                        implicitHeight: bubbleRect.implicitHeight
 
-                        Item { Layout.fillWidth: isUser; Layout.preferredWidth: isUser ? 28 : 0 }
+                        Text {
+                            id: msgTextMetrics
+                            visible: false
+                            text: modelData.contenido
+                            textFormat: msgRow.isUser ? Text.PlainText : Text.MarkdownText
+                            font.family: Theme.fontBody
+                            font.pixelSize: 13
+                        }
 
                         Rectangle {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: panel.compactMode ? 330 : 620
+                            id: bubbleRect
+                            anchors.right: msgRow.isUser ? msgRow.right : undefined
+                            anchors.left: msgRow.isUser ? undefined : msgRow.left
+                            width: Math.min(
+                                msgRow.maxBubbleW,
+                                Math.max(
+                                    msgRow.isUser ? 64 : 132,
+                                    Math.ceil(msgTextMetrics.implicitWidth) + 24
+                                )
+                            )
                             implicitHeight: bubbleCol.implicitHeight + 18
+                            height: implicitHeight
                             radius: Theme.radiusMd
-                            color: isUser ? Theme.primary : Theme.surfaceElevated
-                            border.width: isUser ? 0 : 1
+                            color: msgRow.isUser ? Theme.primary : Theme.surfaceElevated
+                            border.width: msgRow.isUser ? 0 : 1
                             border.color: Theme.border
+                            clip: true
 
                             ColumnLayout {
                                 id: bubbleCol
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 9
                                 spacing: 4
 
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.contenido
+                                    text: msgRow.modelData.contenido
+                                    textFormat: msgRow.isUser ? Text.PlainText : Text.MarkdownText
                                     font.family: Theme.fontBody
                                     font.pixelSize: 13
-                                    color: isUser ? "#FFFFFF" : Theme.textPrimary
-                                    wrapMode: Text.WordWrap
+                                    color: msgRow.isUser ? "#FFFFFF" : Theme.textPrimary
+                                    linkColor: Theme.primary
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Text {
-                                    visible: !isUser && (modelData.hora.length > 0 || modelData.tokens_total > 0)
-                                    text: (modelData.hora ? modelData.hora : "")
-                                          + (modelData.tokens_total > 0 ? (" · " + modelData.tokens_total + " tok") : "")
+                                    Layout.fillWidth: true
+                                    visible: !msgRow.isUser
+                                             && (msgRow.modelData.hora.length > 0
+                                                 || msgRow.modelData.tokens_total > 0)
+                                    text: (msgRow.modelData.hora ? msgRow.modelData.hora : "")
+                                          + (msgRow.modelData.tokens_total > 0
+                                             ? (" · " + msgRow.modelData.tokens_total + " tok")
+                                             : "")
                                     font.family: Theme.fontMono
                                     font.pixelSize: 10
                                     color: Theme.textSecondary
                                 }
                             }
                         }
-
-                        Item { Layout.fillWidth: !isUser; Layout.preferredWidth: !isUser ? 28 : 0 }
                     }
                 }
 
@@ -380,10 +410,13 @@ Item {
                     color: Theme.surfaceElevated
                     border.width: 1
                     border.color: Theme.intelligenceAccent
+                    clip: true
 
                     ColumnLayout {
                         id: streamCol
-                        anchors.fill: parent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         anchors.margins: 9
                         spacing: 6
 
@@ -406,10 +439,12 @@ Item {
                             Layout.fillWidth: true
                             visible: assisgoVm.streamingText.length > 0
                             text: assisgoVm.streamingText
+                            textFormat: Text.MarkdownText
                             font.family: Theme.fontBody
                             font.pixelSize: 13
                             color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
+                            linkColor: Theme.primary
+                            wrapMode: Text.Wrap
                         }
                     }
                 }

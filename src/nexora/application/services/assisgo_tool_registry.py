@@ -489,19 +489,57 @@ class AssisGoToolRegistry:
     def list_tool_names(self) -> tuple[str, ...]:
         return tuple(self._tools.keys())
 
-    def get_openai_tools_schema(self) -> list[dict[str, Any]]:
-        """Genera el arreglo `tools` estándar OpenAI-compatible para `/chat/completions`."""
+    @staticmethod
+    def _clean_json_schema(schema: dict[str, Any], *, compact: bool) -> dict[str, Any]:
+        """Simplifica el esquema Pydantic para reducir tokens sin perder tipado ni campos requeridos."""
+        raw_props = schema.get("properties")
+        props_out: dict[str, Any] = {}
+        if isinstance(raw_props, dict):
+            for prop_name, prop_def in raw_props.items():
+                if not isinstance(prop_def, dict):
+                    continue
+                clean_p: dict[str, Any] = {}
+                if "type" in prop_def:
+                    clean_p["type"] = prop_def["type"]
+                elif isinstance(prop_def.get("anyOf"), list):
+                    non_null = [
+                        opt for opt in prop_def["anyOf"]
+                        if isinstance(opt, dict) and opt.get("type") != "null"
+                    ]
+                    if non_null and "type" in non_null[0]:
+                        clean_p["type"] = non_null[0]["type"]
+                        if "enum" in non_null[0]:
+                            clean_p["enum"] = non_null[0]["enum"]
+                    else:
+                        clean_p["type"] = "string"
+                if "enum" in prop_def:
+                    clean_p["enum"] = prop_def["enum"]
+                if not compact and prop_def.get("description"):
+                    clean_p["description"] = str(prop_def["description"])[:90]
+                props_out[prop_name] = clean_p
+
+        result: dict[str, Any] = {"type": "object", "properties": props_out}
+        required = schema.get("required")
+        if isinstance(required, list) and required:
+            result["required"] = list(required)
+        return result
+
+    def get_openai_tools_schema(self, *, compact: bool = False) -> list[dict[str, Any]]:
+        """Genera el arreglo `tools` estándar OpenAI-compatible optimizado en tokens."""
         schemas: list[dict[str, Any]] = []
         for tool in self._tools.values():
             raw_schema = tool.args_model.model_json_schema()
-            raw_schema.pop("title", None)
+            clean_params = self._clean_json_schema(raw_schema, compact=compact)
+            desc = tool.description
+            if compact and len(desc) > 58:
+                desc = desc[:55].rstrip() + "..."
             schemas.append(
                 {
                     "type": "function",
                     "function": {
                         "name": tool.name,
-                        "description": tool.description,
-                        "parameters": raw_schema,
+                        "description": desc,
+                        "parameters": clean_params,
                     },
                 }
             )
