@@ -86,6 +86,7 @@ Rectangle {
         }
 
         AssisGoChatPanel {
+            objectName: "assisgoDrawerPanel"
             Layout.fillWidth: true
             Layout.fillHeight: true
             compactMode: true

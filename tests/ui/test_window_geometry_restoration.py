@@ -17,6 +17,7 @@ from nexora.bootstrap import build_app_container, wire_qml_engine
 from nexora.infrastructure.configuration.manager import ConfigManager
 from nexora.infrastructure.configuration.schema import WindowConfig
 from nexora.main import apply_saved_window_geometry
+from tests.conftest import teardown_qml_session
 
 
 class _RecordingWindow:
@@ -347,6 +348,4 @@ def test_o03_h07_real_qwindow_transitions_and_qml_persistence_roundtrip(
         assert (c2.config.window.x, c2.config.window.y) == (180, 110)
         assert (c2.config.window.width, c2.config.window.height) == (1320, 780)
     finally:
-        engine.deleteLater()
-        app.processEvents()
-        c2.shutdown()
+        teardown_qml_session(engine, c2)

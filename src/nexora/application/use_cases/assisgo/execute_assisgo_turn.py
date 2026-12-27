@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -30,7 +31,11 @@ from nexora.application.ports.ai_provider_port import (
     AssisGoAIServicePort,
 )
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
-from nexora.application.services.assisgo_context_builder import AssisGoContextBuilder
+from nexora.application.services.assisgo_context_builder import (
+    AssisGoContextBuilder,
+    generate_boundary_token,
+    sanitize_tool_output_for_llm,
+)
 from nexora.application.services.assisgo_tool_registry import AssisGoToolRegistry
 from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.domain.entities.assisgo import (
@@ -61,19 +66,58 @@ class _EcoToolCallEnvelope(BaseModel):
     tool_call: _EcoToolCallPayload
 
 
+def _iter_balanced_json_objects(text: str) -> list[str]:
+    """Extrae objetos `{...}` balanceados (respetando comillas y escapes) en orden de aparicion."""
+    objects: list[str] = []
+    n = len(text)
+    idx = 0
+    while idx < n:
+        start = text.find("{", idx)
+        if start == -1:
+            break
+        depth = 0
+        in_str = False
+        escape = False
+        end_pos = -1
+        for pos in range(start, n):
+            ch = text[pos]
+            if escape:
+                escape = False
+                continue
+            if ch == "\\" and in_str:
+                escape = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end_pos = pos
+                    break
+        if end_pos != -1:
+            objects.append(text[start : end_pos + 1])
+            idx = end_pos + 1
+        else:
+            idx = start + 1
+    return objects
+
+
 def parse_eco_json_tool_call(raw_content: str) -> AIToolCall | None:
     """Fallback guiado JSON-estructurado (validado con Pydantic) para perfil local Eco 0.5B."""
     text = (raw_content or "").strip()
     if not text or "tool_call" not in text:
         return None
-    candidates: list[str] = [text]
+    candidates: list[str] = []
     m = _JSON_BLOCK_RE.search(text)
     if m:
-        candidates.insert(0, m.group(1))
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        candidates.append(text[start : end + 1])
+        candidates.append(m.group(1))
+    candidates.extend(_iter_balanced_json_objects(text))
+    candidates.append(text)
 
     for cand in candidates:
         try:
@@ -96,6 +140,117 @@ def _auto_title_from_message(text: str) -> str:
     if len(clean) <= 56:
         return clean or "Nueva conversación"
     return clean[:53].rstrip() + "..."
+
+
+class _EcoStreamToolSuppressor:
+    """Filtro streaming alineado con `parse_eco_json_tool_call()` (Auditoria 5 H-04).
+
+    Escanea continuamente cada fragmento entrante:
+    - El texto conversacional normal se emite en vivo sin perder caracteres.
+    - En cuanto aparece `{` o `` ` `` en CUALQUIER posicion (incluso tras texto introductorio),
+      retiene el candidato hasta confirmar si es un bloque normal (ej. `` `fecha` `` o `{opcion}`)
+      o un sobre JSON `{"tool_call": ...}`.
+    - Si `finalize(was_tool_call=True)`, descarta el bloque JSON interno retenido sin filtrarlo
+      a la interfaz; si `was_tool_call=False`, libera integramente el texto retenido.
+    """
+
+    def __init__(self, downstream: Callable[[str], None] | None) -> None:
+        self._downstream = downstream
+        self._pending: str = ""
+        self._holding: bool = False
+
+    def on_chunk(self, chunk: str) -> None:
+        if not chunk or self._downstream is None:
+            return
+        self._pending += chunk
+        self._drain_safe_prefix()
+
+    def _drain_safe_prefix(self) -> None:
+        assert self._downstream is not None
+        while self._pending:
+            if not self._holding:
+                brace_idx = self._pending.find("{")
+                tick_idx = self._pending.find("`")
+                starts = [i for i in (brace_idx, tick_idx) if i != -1]
+                if not starts:
+                    self._downstream(self._pending)
+                    self._pending = ""
+                    return
+                first_idx = min(starts)
+                if first_idx > 0:
+                    self._downstream(self._pending[:first_idx])
+                    self._pending = self._pending[first_idx:]
+                self._holding = True
+                continue
+
+            # En modo retencion: evaluar si el bloque retenido ya cerro sin ser `tool_call`
+            if self._pending.startswith("`"):
+                # Si es backtick simple/doble inline (no triple fence ```) y ya cerro, liberar
+                if len(self._pending) >= 3 and not self._pending.startswith("```"):
+                    close_single = self._pending.find("`", 1)
+                    if close_single != -1:
+                        self._downstream(self._pending[: close_single + 1])
+                        self._pending = self._pending[close_single + 1 :]
+                        self._holding = False
+                        continue
+                    return
+                # Si es fence ``` ... ``` completo sin "tool_call", liberar
+                if self._pending.startswith("```"):
+                    close_fence = self._pending.find("```", 3)
+                    if close_fence != -1:
+                        segment = self._pending[: close_fence + 3]
+                        if "tool_call" in segment:
+                            return
+                        self._downstream(segment)
+                        self._pending = self._pending[close_fence + 3 :]
+                        self._holding = False
+                        continue
+                return
+
+            if self._pending.startswith("{"):
+                # Rastrear balanceo de llaves respetando comillas
+                depth = 0
+                in_str = False
+                escape = False
+                end_pos = -1
+                for idx, ch in enumerate(self._pending):
+                    if escape:
+                        escape = False
+                        continue
+                    if ch == "\\" and in_str:
+                        escape = True
+                        continue
+                    if ch == '"':
+                        in_str = not in_str
+                        continue
+                    if in_str:
+                        continue
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end_pos = idx
+                            break
+                if end_pos != -1:
+                    segment = self._pending[: end_pos + 1]
+                    if "tool_call" in segment:
+                        return
+                    self._downstream(segment)
+                    self._pending = self._pending[end_pos + 1 :]
+                    self._holding = False
+                    continue
+                return
+
+    def finalize(self, *, was_tool_call: bool) -> None:
+        if self._downstream is None:
+            self._pending = ""
+            self._holding = False
+            return
+        if not was_tool_call and self._pending:
+            self._downstream(self._pending)
+        self._pending = ""
+        self._holding = False
 
 
 class ExecuteAssisGoTurnUseCase:
@@ -187,7 +342,8 @@ class ExecuteAssisGoTurnUseCase:
 
         assert conv.id is not None
         is_local = self._ai_service.mode == AIMode.LOCAL_SIDECAR
-        # 4. Construir contexto acotado (+ context_ref implicito invisible al historial)
+        boundary_token = generate_boundary_token()
+        # 4. Construir contexto acotado (+ context_ref implicito invisible al historial + frontera anti-injection)
         messages_payload = self._context_builder.build_messages(
             base_system_prompt=self._ai_service.get_effective_system_prompt(),
             conversation=conv,
@@ -200,6 +356,7 @@ class ExecuteAssisGoTurnUseCase:
             attachments=cmd.attachments,
             eco_json_fallback=self._ai_service.is_eco_local_profile,
             compact_context=is_local,
+            boundary_token=boundary_token,
             reference_now=cmd.reference_now,
         )
 
@@ -220,12 +377,19 @@ class ExecuteAssisGoTurnUseCase:
                 was_cancelled = True
                 break
 
+            eco_filter = (
+                _EcoStreamToolSuppressor(on_text_chunk)
+                if self._ai_service.is_eco_local_profile and on_text_chunk is not None
+                else None
+            )
+            step_chunk_cb = eco_filter.on_chunk if eco_filter is not None else on_text_chunk
+
             resp, provider_id, model_name = self._ai_service.chat_turn_step(
                 messages=messages_payload,
                 tools=tools_schema,
                 max_tokens=900,
                 stream=cmd.stream,
-                on_text_chunk=on_text_chunk,
+                on_text_chunk=step_chunk_cb,
                 cancel_check=cancel_check,
             )
             last_provider = provider_id
@@ -234,11 +398,16 @@ class ExecuteAssisGoTurnUseCase:
             total_out += resp.usage.completion_tokens
 
             if resp.cancelled:
+                if eco_filter is not None:
+                    eco_filter.finalize(was_tool_call=False)
                 was_cancelled = True
                 final_text = resp.content.strip() or "Respuesta cancelada por el usuario."
                 break
 
             effective_tool_calls = self._resolve_effective_tool_calls(resp)
+            if eco_filter is not None:
+                eco_filter.finalize(was_tool_call=bool(effective_tool_calls))
+
             if not effective_tool_calls:
                 final_text = resp.content.strip()
                 break
@@ -281,12 +450,17 @@ class ExecuteAssisGoTurnUseCase:
                     read_tools_executed.append(tc.name)
 
                 tool_json = json.dumps(tool_result_dict, ensure_ascii=False, default=str)
+                fenced_tool_content = sanitize_tool_output_for_llm(
+                    tool_result_dict,
+                    tool_name=tc.name,
+                    boundary_token=boundary_token,
+                )
                 messages_payload.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
-                        "content": tool_json,
+                        "content": fenced_tool_content,
                     }
                 )
                 # Persistir traza tool auditable (oculta en vista limpia)
@@ -447,6 +621,7 @@ class ExecuteAssisGoTurnUseCase:
                         state_fingerprint=proposal.state_fingerprint,
                         expires_at=proposal.expires_at,
                         estado=AssisGoOperationStatus.PENDING_CONFIRMATION,
+                        idempotency_key=f"op_{secrets.token_hex(12)}",
                     )
                 )
                 uow.commit()

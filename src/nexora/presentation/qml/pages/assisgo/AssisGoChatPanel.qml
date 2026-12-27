@@ -20,6 +20,7 @@ Item {
 
     function statusBadgeText(estado) {
         if (estado === "pending_confirmation") return "Pendiente de confirmación"
+        if (estado === "executing") return "Aplicando..."
         if (estado === "confirmed") return "Confirmada y aplicada"
         if (estado === "rejected") return "Cancelada"
         if (estado === "expired_stale") return "Desactualizada · Regenerar"
@@ -29,6 +30,7 @@ Item {
 
     function statusBadgeTone(estado) {
         if (estado === "confirmed") return Theme.success
+        if (estado === "executing") return Theme.info
         if (estado === "rejected") return Theme.textSecondary
         if (estado === "expired_stale") return Theme.warning
         if (estado === "failed") return Theme.error

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import tempfile
 import threading
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,6 +25,7 @@ from nexora.application.ports.pdf_exporter_port import (
     PlanPdfExportRequest,
     SchedulePdfExportRequest,
 )
+from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.application.services.assisgo_context_builder import AssisGoContextBuilder
 from nexora.application.services.assisgo_tool_registry import AssisGoToolRegistry
 from nexora.application.services.event_bus import EventBus
@@ -119,7 +124,10 @@ from nexora.infrastructure.persistence.database.engine import (
     run_safe_migrations,
 )
 from nexora.infrastructure.persistence.database.orm_models import AppMetadataORM, UsuarioORM
-from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
+from nexora.infrastructure.persistence.repositories.uow import (
+    SqlAlchemyUnitOfWork,
+    open_unit_of_work,
+)
 from nexora.infrastructure.security.keyring_store import (
     HybridEphemeralCredentialStore,
     InMemoryCredentialStore,
@@ -218,6 +226,7 @@ class AppContainer:
     _closed: bool = False
     _shutdown_clean: bool = False
     _shutdown_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _cleanup_hooks: list[Callable[[], None]] = field(default_factory=list, repr=False)
 
     @property
     def is_ephemeral(self) -> bool:
@@ -227,8 +236,8 @@ class AppContainer:
     def shutdown_clean(self) -> bool:
         return self._shutdown_clean
 
-    def create_uow(self) -> SqlAlchemyUnitOfWork:
-        return SqlAlchemyUnitOfWork(self.session_factory)
+    def create_uow(self) -> Any:
+        return open_unit_of_work(self.session_factory)
 
     def shutdown(
         self,
@@ -291,6 +300,14 @@ class AppContainer:
                 "trabajador(es) activo(s) tras agotar el tiempo de espera.",
                 self.worker_pool.active_count,
             )
+
+        hooks = list(self._cleanup_hooks)
+        self._cleanup_hooks.clear()
+        for hook in hooks:
+            try:
+                hook()
+            except Exception as exc:
+                logger.debug("Error menor ejecutando hook de limpieza de AppContainer: %s", exc)
 
         return self._shutdown_clean
 
@@ -475,11 +492,17 @@ def build_app_container(
     )
     router = AppRouter(config=config, config_manager=config_manager)
 
-    container_ref: list[AppContainer] = []
+    container_ref: list[weakref.ReferenceType[AppContainer]] = []
+
+    def _resolve_container() -> AppContainer | None:
+        if not container_ref:
+            return None
+        return container_ref[0]()
 
     def _on_shutdown() -> None:
-        if container_ref:
-            container_ref[0].shutdown()
+        c = _resolve_container()
+        if c is not None:
+            c.shutdown()
 
     shell_vm = AppShellViewModel(
         config=config,
@@ -490,12 +513,13 @@ def build_app_container(
         shutdown_callback=_on_shutdown,
         dev_ephemeral=ephemeral,
     )
-    def _uow_factory() -> SqlAlchemyUnitOfWork:
-        return SqlAlchemyUnitOfWork(session_factory)
+    def _uow_factory() -> UnitOfWorkPort:
+        return open_unit_of_work(session_factory)
 
     def _get_live_config() -> NexoraConfig:
-        if container_ref:
-            return container_ref[0].config
+        c = _resolve_container()
+        if c is not None:
+            return c.config
         return config
 
     def _sync_ephemeral_intelligence(updated_intel: IntelligenceConfig) -> None:
@@ -576,13 +600,14 @@ def build_app_container(
 
     def _on_config_reset(fresh_config: NexoraConfig) -> None:
         local_sidecar.stop()
-        if container_ref:
-            container_ref[0].config = fresh_config
-            container_ref[0].calendar_vm.reload_from_config(fresh_config)
-            container_ref[0].tasks_vm.reload_from_config(fresh_config)
-            container_ref[0].intelligence_vm.refreshAll()
-            container_ref[0].sync_vm.refreshAll()
-            container_ref[0].assisgo_vm.refreshAll()
+        c = _resolve_container()
+        if c is not None:
+            c.config = fresh_config
+            c.calendar_vm.reload_from_config(fresh_config)
+            c.tasks_vm.reload_from_config(fresh_config)
+            c.intelligence_vm.refreshAll()
+            c.sync_vm.refreshAll()
+            c.assisgo_vm.refreshAll()
         theme_controller.reload_from_config(fresh_config)
         router.reload_from_config(fresh_config)
         shell_vm.reload_from_config(fresh_config)
@@ -598,8 +623,8 @@ def build_app_container(
             target_attachments_dir=paths.attachments_dir,
             target_config_path=paths.config_file,
         )
-        if container_ref:
-            c = container_ref[0]
+        c = _resolve_container()
+        if c is not None:
             c.dashboard_vm.refresh()
             c.calendar_vm.refresh()
             c.tasks_vm.refresh()
@@ -830,6 +855,7 @@ def build_app_container(
         manage_ics_subscriptions_uc=manage_ics_subscriptions_uc,
     )
     assisgo_tool_registry = AssisGoToolRegistry(
+        uow_factory=_uow_factory,
         manage_activities_uc=manage_activities_uc,
         generate_plan_uc=generate_plan_uc,
         reorganize_plan_uc=reorganize_plan_uc,
@@ -852,6 +878,23 @@ def build_app_container(
         tool_registry=assisgo_tool_registry,
         event_bus=event_bus,
     )
+    try:
+        from nexora.infrastructure.configuration.snapshots import (
+            build_daily_load_settings_snapshot,
+        )
+
+        recovered_ops = confirm_assisgo_op_uc.recover_interrupted_operations(
+            daily_load=build_daily_load_settings_snapshot(config),
+            timezone_name=config.locale.timezone,
+            startup=True,
+        )
+        if recovered_ops:
+            logger.warning(
+                "Recuperadas %d operación(es) AssisGo interrumpidas en estado 'executing' tras cierre previo.",
+                len(recovered_ops),
+            )
+    except Exception as exc:
+        logger.warning("No se pudo ejecutar la recuperación inicial de operaciones AssisGo: %s", exc)
     manage_assisgo_convs_uc = ManageAssisGoConversationsUseCase(
         uow_factory=_uow_factory,
         document_condenser=doc_condenser,
@@ -875,20 +918,24 @@ def build_app_container(
         query_calendar_uc=query_calendar_uc,
         manage_activities_uc=manage_activities_uc,
     )
-    reminder_scheduler.reminderTriggered.connect(
-        lambda title, msg, _etype, _eid, _key: notifier.notify(
-            title,
-            msg,
-            NotificationLevel.INFO,
-        )
-    )
+
+    def _on_reminder_notify(
+        title: str,
+        msg: str,
+        _etype: str,
+        _eid: int,
+        _key: str,
+    ) -> None:
+        notifier.notify(title, msg, NotificationLevel.INFO)
+
+    reminder_scheduler.reminderTriggered.connect(_on_reminder_notify)
     reminder_scheduler.reminderTriggered.connect(assisgo_vm.register_incoming_reminder)
     reminder_scheduler.start()
 
-    event_bus.subscribe(
-        "settings.notifications_updated",
-        lambda _evt: shell_vm.notify_tray_settings_changed(),
-    )
+    def _on_notifications_updated(_evt: Any) -> None:
+        shell_vm.notify_tray_settings_changed()
+
+    event_bus.subscribe("settings.notifications_updated", _on_notifications_updated)
 
     container = AppContainer(
         paths=paths,
@@ -945,7 +992,33 @@ def build_app_container(
         manage_assisgo_convs_uc=manage_assisgo_convs_uc,
         ephemeral_root=ephemeral_root,
     )
-    container_ref.append(container)
+    container_ref.append(weakref.ref(container))
+
+    def _release_wiring() -> None:
+        container_ref.clear()
+        event_bus.unsubscribe("settings.notifications_updated", _on_notifications_updated)
+        if shiboken6.isValid(intelligence_vm):
+            with contextlib.suppress(RuntimeError, TypeError):
+                intelligence_vm.recommendationActionRequested.disconnect(_on_rec_action)
+            with contextlib.suppress(RuntimeError, TypeError):
+                intelligence_vm.aiConfigChanged.disconnect(assisgo_vm.refreshAiState)
+        if shiboken6.isValid(reminder_scheduler):
+            with contextlib.suppress(RuntimeError, TypeError):
+                reminder_scheduler.reminderTriggered.disconnect(_on_reminder_notify)
+            with contextlib.suppress(RuntimeError, TypeError):
+                reminder_scheduler.reminderTriggered.disconnect(
+                    assisgo_vm.register_incoming_reminder
+                )
+        app_inst = QGuiApplication.instance()
+        if isinstance(app_inst, QGuiApplication) and shiboken6.isValid(theme_controller):
+            style_hints = app_inst.styleHints()
+            if style_hints is not None:
+                with contextlib.suppress(RuntimeError, TypeError):
+                    style_hints.colorSchemeChanged.disconnect(
+                        theme_controller._on_system_scheme_changed
+                    )
+
+    container._cleanup_hooks.append(_release_wiring)
     return container
 
 
@@ -988,3 +1061,30 @@ def wire_qml_engine(engine: QQmlApplicationEngine, container: AppContainer) -> N
             "Sesión efímera aislada: los cambios se descartarán al cerrar NEXORA.",
             NotificationLevel.INFO,
         )
+
+
+def teardown_qml_engine(engine: QQmlApplicationEngine | None) -> None:
+    """Destruye de forma determinista e idempotente el arbol QML y `QQmlApplicationEngine`.
+
+    Oculta y destruye las ventanas raiz sin invocar `close()` (evitando interceptaciones de
+    `onClosing` o alteraciones de geometria), limpia el cache de componentes, encola
+    `deleteLater()` y despacha explicitamente `QEvent.Type.DeferredDelete` para garantizar
+    que el motor QML quede liberado en C++ antes de apagar o recolectar el `AppContainer`.
+    """
+    if engine is None or not shiboken6.isValid(engine):
+        return
+
+    for obj in list(engine.rootObjects()):
+        if shiboken6.isValid(obj):
+            if isinstance(obj, QWindow):
+                obj.hide()
+            obj.deleteLater()
+
+    engine.clearComponentCache()
+    engine.deleteLater()
+
+    app_inst = QCoreApplication.instance()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    if app_inst is not None:
+        app_inst.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

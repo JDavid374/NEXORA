@@ -311,6 +311,7 @@ class AssisGoToolPermission(StrEnum):
 class AssisGoOperationStatus(StrEnum):
     EXECUTED = "executed"
     PENDING_CONFIRMATION = "pending_confirmation"
+    EXECUTING = "executing"
     CONFIRMED = "confirmed"
     REJECTED = "rejected"
     EXPIRED_STALE = "expired_stale"

@@ -52,6 +52,7 @@ class ConfirmAssisGoOperationCommand:
     margin_table: MarginPolicyTable = field(default_factory=MarginPolicyTable)
     timezone_name: str = "America/Bogota"
     reference_now: datetime | None = None
+    idempotency_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,7 @@ class ConfirmAssisGoOperationResult:
     stale_or_expired: bool = False
     summary_message: str = ""
     result_payload: dict[str, Any] = field(default_factory=dict)
+    idempotent_replay: bool = False
 
 
 @dataclass(frozen=True, slots=True)

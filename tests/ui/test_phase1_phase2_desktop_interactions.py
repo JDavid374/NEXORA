@@ -25,6 +25,7 @@ from nexora.application.dto.tasks_dto import CreateActivityCommand, GeneratePlan
 from nexora.bootstrap import build_app_container, wire_qml_engine
 from nexora.domain.entities.schedule import SchedulePreferences
 from nexora.domain.enums.domain_enums import ScheduleStatus, TaskCategory, TaskPriority
+from tests.conftest import teardown_qml_session
 
 FIXTURES_PDF_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "pdfs"
 
@@ -199,10 +200,10 @@ def test_o03_global_qml_message_handler_sweep_all_modules_tabs_subviews_and_popu
         assert engine_warnings == [], f"Advertencias QQmlApplicationEngine: {engine_warnings}"
         assert qt_msgs == [], f"Mensajes Qt/QML inesperados en runtime: {qt_msgs}"
     finally:
-        engine.deleteLater()
-        app.processEvents()
-        qInstallMessageHandler(prev_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(prev_handler)
 
 
 def test_o03_planner_interactive_tabs_subviews_popups_signals_and_state_persistence(
@@ -386,10 +387,10 @@ def test_o03_planner_interactive_tabs_subviews_popups_signals_and_state_persiste
         assert engine_warnings == [], f"Advertencias QML: {engine_warnings}"
         assert qt_msgs == [], f"Mensajes Qt/QML en runtime: {qt_msgs}"
     finally:
-        engine.deleteLater()
-        app.processEvents()
-        qInstallMessageHandler(prev_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(prev_handler)
 
 
 def test_o03_desktop_shortcuts_loading_modal_scroll_and_focus_safety(
@@ -517,10 +518,10 @@ def test_o03_desktop_shortcuts_loading_modal_scroll_and_focus_safety(
         assert engine_warnings == [], f"Advertencias QML: {engine_warnings}"
         assert qt_msgs == [], f"Mensajes Qt/QML en runtime: {qt_msgs}"
     finally:
-        engine.deleteLater()
-        app.processEvents()
-        qInstallMessageHandler(prev_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(prev_handler)
 
 
 def test_o03_h06_crud_time_picker_scroll_precision_one_row_per_wheel_tick(
@@ -623,7 +624,7 @@ def test_o03_h06_crud_time_picker_scroll_precision_one_row_per_wheel_tick(
         assert engine_warnings == [], f"Advertencias QML: {engine_warnings}"
         assert qt_msgs == [], f"Mensajes Qt/QML en runtime: {qt_msgs}"
     finally:
-        engine.deleteLater()
-        app.processEvents()
-        qInstallMessageHandler(prev_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(prev_handler)

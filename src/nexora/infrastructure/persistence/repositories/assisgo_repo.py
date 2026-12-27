@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import secrets
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from nexora.domain.entities.assisgo import (
     Conversacion,
     MensajeConversacion,
     OperacionAsistente,
+    OperacionAsistenteAuditoria,
 )
 from nexora.domain.enums.domain_enums import (
     AssisGoMessageRole,
@@ -23,6 +26,7 @@ from nexora.domain.exceptions.errors import PersistenceError
 from nexora.infrastructure.persistence.database.orm_models import (
     ConversacionORM,
     MensajeConversacionORM,
+    OperacionAsistenteAuditoriaORM,
     OperacionAsistenteORM,
     UsuarioORM,
 )
@@ -102,6 +106,8 @@ class AssisGoRepository:
             resultado=_loads_dict(row.resultado_json),
             confirmado_at=_as_utc(row.confirmado_at),
             created_at=_as_utc(row.created_at) or datetime.now(UTC),
+            idempotency_key=row.idempotency_key or "",
+            claimed_at=_as_utc(row.claimed_at),
         )
 
     def list_conversations(
@@ -189,18 +195,24 @@ class AssisGoRepository:
         include_tool_messages: bool = False,
         limit: int = 200,
     ) -> list[MensajeConversacion]:
+        """Recupera los ultimos `limit` mensajes en orden cronologico ascendente (Auditoría 5 H-04)."""
         stmt = select(MensajeConversacionORM).where(
             MensajeConversacionORM.conversacion_id == int(conversation_id)
         )
         if not include_tool_messages:
             stmt = stmt.where(MensajeConversacionORM.rol != AssisGoMessageRole.TOOL.value)
         stmt = stmt.order_by(
-            MensajeConversacionORM.created_at.asc(),
-            MensajeConversacionORM.id.asc(),
+            MensajeConversacionORM.created_at.desc(),
+            MensajeConversacionORM.id.desc(),
         ).limit(max(1, int(limit)))
-        return [self._to_msg(r) for r in self._session.scalars(stmt).all()]
+        rows = list(self._session.scalars(stmt).all())
+        rows.reverse()
+        return [self._to_msg(r) for r in rows]
 
     def create_operation(self, operation: OperacionAsistente) -> OperacionAsistente:
+        idem_key: str | None = operation.idempotency_key.strip() or None
+        if idem_key is None and operation.tipo_permiso == AssisGoToolPermission.WRITE:
+            idem_key = f"op_{secrets.token_hex(12)}"
         row = OperacionAsistenteORM(
             conversacion_id=int(operation.conversacion_id),
             mensaje_id=int(operation.mensaje_id) if operation.mensaje_id is not None else None,
@@ -209,11 +221,13 @@ class AssisGoRepository:
             parametros_json=json.dumps(operation.parametros, ensure_ascii=False, default=str),
             preview_json=json.dumps(operation.preview, ensure_ascii=False, default=str),
             state_fingerprint=operation.state_fingerprint[:128],
-            expires_at=operation.expires_at,
+            expires_at=_as_utc(operation.expires_at),
             estado=operation.estado.value,
             resultado_json=json.dumps(operation.resultado, ensure_ascii=False, default=str),
-            confirmado_at=operation.confirmado_at,
-            created_at=operation.created_at or datetime.now(UTC),
+            confirmado_at=_as_utc(operation.confirmado_at),
+            created_at=_as_utc(operation.created_at) or datetime.now(UTC),
+            idempotency_key=idem_key[:64] if idem_key else None,
+            claimed_at=_as_utc(operation.claimed_at),
         )
         self._session.add(row)
         self._session.flush()
@@ -232,10 +246,11 @@ class AssisGoRepository:
         row.mensaje_id = int(operation.mensaje_id) if operation.mensaje_id is not None else None
         row.preview_json = json.dumps(operation.preview, ensure_ascii=False, default=str)
         row.state_fingerprint = operation.state_fingerprint[:128]
-        row.expires_at = operation.expires_at
+        row.expires_at = _as_utc(operation.expires_at)
         row.estado = operation.estado.value
         row.resultado_json = json.dumps(operation.resultado, ensure_ascii=False, default=str)
-        row.confirmado_at = operation.confirmado_at
+        row.confirmado_at = _as_utc(operation.confirmado_at)
+        row.claimed_at = _as_utc(operation.claimed_at)
         self._session.flush()
         return self._to_op(row)
 
@@ -246,6 +261,7 @@ class AssisGoRepository:
         only_pending: bool = False,
         limit: int = 100,
     ) -> list[OperacionAsistente]:
+        """Recupera las ultimas `limit` operaciones en orden cronologico ascendente (Auditoría 5 H-04)."""
         stmt = select(OperacionAsistenteORM).where(
             OperacionAsistenteORM.conversacion_id == int(conversation_id)
         )
@@ -254,7 +270,173 @@ class AssisGoRepository:
                 OperacionAsistenteORM.estado == AssisGoOperationStatus.PENDING_CONFIRMATION.value
             )
         stmt = stmt.order_by(
-            OperacionAsistenteORM.created_at.asc(),
-            OperacionAsistenteORM.id.asc(),
+            OperacionAsistenteORM.created_at.desc(),
+            OperacionAsistenteORM.id.desc(),
         ).limit(max(1, int(limit)))
+        rows = list(self._session.scalars(stmt).all())
+        rows.reverse()
+        return [self._to_op(r) for r in rows]
+
+    def acquire_operation_write_lock(self, operation_id: int) -> OperacionAsistente | None:
+        """Adquiere el bloqueo de escritura SQLite WAL sobre la BD antes de validar y reclamar (H-03).
+
+        Al ejecutarse como primera sentencia del UoW, SQLite adquiere el lock RESERVED/IMMEDIATE
+        a nivel de base de datos, impidiendo que Planner, Tasks, Calendar u otro proceso comitan
+        cambios entre el calculo de la huella anti-stale y el UPDATE condicional de reclamacion.
+        """
+        stmt = (
+            update(OperacionAsistenteORM)
+            .where(OperacionAsistenteORM.id == int(operation_id))
+            .values(claimed_at=OperacionAsistenteORM.claimed_at)
+        )
+        res = self._session.execute(stmt)
+        if int(getattr(res, "rowcount", 0) or 0) != 1:
+            return None
+        self._session.expire_all()
+        row = self._session.get(OperacionAsistenteORM, int(operation_id))
+        return self._to_op(row) if row is not None else None
+
+    def get_operation_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> OperacionAsistente | None:
+        key = idempotency_key.strip()
+        if not key:
+            return None
+        stmt = (
+            select(OperacionAsistenteORM)
+            .where(OperacionAsistenteORM.idempotency_key == key)
+            .limit(1)
+        )
+        row = self._session.scalar(stmt)
+        return self._to_op(row) if row is not None else None
+
+    def claim_operation_for_execution(
+        self,
+        operation_id: int,
+        *,
+        expected_fingerprint: str,
+        now_utc: datetime,
+        override_idempotency_key: str | None = None,
+    ) -> OperacionAsistente | None:
+        """Reclama atomicamente una operacion `pending_confirmation` -> `executing` (H-01/H-02/H-03).
+
+        Exige directamente en el WHERE SQL:
+        - `tipo_permiso = 'write'` y `estado = 'pending_confirmation'`.
+        - `state_fingerprint` no vacio y coincidente con la huella vigente recalculada bajo lock.
+        - `expires_at IS NULL OR expires_at >= :now_utc` (verificacion TTL directa en SQL).
+        """
+        fp = expected_fingerprint.strip()
+        if not fp:
+            return None
+        now_norm = _as_utc(now_utc) or datetime.now(UTC)
+        values: dict[str, Any] = {
+            "estado": AssisGoOperationStatus.EXECUTING.value,
+            "claimed_at": now_norm,
+        }
+        if override_idempotency_key is not None and override_idempotency_key.strip():
+            values["idempotency_key"] = override_idempotency_key.strip()[:64]
+
+        stmt = (
+            update(OperacionAsistenteORM)
+            .where(
+                OperacionAsistenteORM.id == int(operation_id),
+                OperacionAsistenteORM.tipo_permiso == AssisGoToolPermission.WRITE.value,
+                OperacionAsistenteORM.estado == AssisGoOperationStatus.PENDING_CONFIRMATION.value,
+                OperacionAsistenteORM.state_fingerprint != "",
+                OperacionAsistenteORM.state_fingerprint == fp,
+                or_(
+                    OperacionAsistenteORM.expires_at.is_(None),
+                    OperacionAsistenteORM.expires_at >= now_norm,
+                ),
+            )
+            .values(**values)
+        )
+        result = self._session.execute(stmt)
+        if int(getattr(result, "rowcount", 0) or 0) != 1:
+            return None
+        self._session.flush()
+        self._session.expire_all()
+        row = self._session.get(OperacionAsistenteORM, int(operation_id))
+        return self._to_op(row) if row is not None else None
+
+    def list_executing_operations(
+        self,
+        *,
+        exclude_operation_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+    ) -> list[OperacionAsistente]:
+        """Lista operaciones en estado `executing` para recuperacion segura tras interrupcion."""
+        stmt = select(OperacionAsistenteORM).where(
+            OperacionAsistenteORM.estado == AssisGoOperationStatus.EXECUTING.value
+        )
+        excluded = [int(i) for i in exclude_operation_ids]
+        if excluded:
+            stmt = stmt.where(OperacionAsistenteORM.id.notin_(excluded))
+        if older_than_utc is not None:
+            cutoff = _as_utc(older_than_utc) or datetime.now(UTC)
+            stmt = stmt.where(
+                OperacionAsistenteORM.claimed_at.is_not(None),
+                OperacionAsistenteORM.claimed_at <= cutoff,
+            )
+        stmt = stmt.order_by(OperacionAsistenteORM.id.asc())
         return [self._to_op(r) for r in self._session.scalars(stmt).all()]
+
+    @staticmethod
+    def _to_audit(row: OperacionAsistenteAuditoriaORM) -> OperacionAsistenteAuditoria:
+        return OperacionAsistenteAuditoria(
+            id=int(row.id),
+            operacion_id=int(row.operacion_id),
+            idempotency_key=str(row.idempotency_key),
+            tool_name=str(row.tool_name),
+            entidad_tipo=str(row.entidad_tipo),
+            entidad_id=int(row.entidad_id) if row.entidad_id is not None else None,
+            pre_state=_loads_dict(row.pre_state_json),
+            post_state=_loads_dict(row.post_state_json),
+            executed_at=_as_utc(row.executed_at) or datetime.now(UTC),
+        )
+
+    def record_execution_audit(
+        self,
+        audit: OperacionAsistenteAuditoria,
+    ) -> OperacionAsistenteAuditoria:
+        row = OperacionAsistenteAuditoriaORM(
+            operacion_id=int(audit.operacion_id),
+            idempotency_key=audit.idempotency_key.strip()[:64],
+            tool_name=audit.tool_name.strip()[:64],
+            entidad_tipo=audit.entidad_tipo.strip()[:48],
+            entidad_id=int(audit.entidad_id) if audit.entidad_id is not None else None,
+            pre_state_json=json.dumps(audit.pre_state, ensure_ascii=False, default=str),
+            post_state_json=json.dumps(audit.post_state, ensure_ascii=False, default=str),
+            executed_at=_as_utc(audit.executed_at) or datetime.now(UTC),
+        )
+        self._session.add(row)
+        self._session.flush()
+        return self._to_audit(row)
+
+    def get_execution_audit(
+        self,
+        operation_id: int,
+    ) -> OperacionAsistenteAuditoria | None:
+        stmt = (
+            select(OperacionAsistenteAuditoriaORM)
+            .where(OperacionAsistenteAuditoriaORM.operacion_id == int(operation_id))
+            .limit(1)
+        )
+        row = self._session.scalar(stmt)
+        return self._to_audit(row) if row is not None else None
+
+    def get_execution_audit_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> OperacionAsistenteAuditoria | None:
+        key = idempotency_key.strip()
+        if not key:
+            return None
+        stmt = (
+            select(OperacionAsistenteAuditoriaORM)
+            .where(OperacionAsistenteAuditoriaORM.idempotency_key == key)
+            .limit(1)
+        )
+        row = self._session.scalar(stmt)
+        return self._to_audit(row) if row is not None else None

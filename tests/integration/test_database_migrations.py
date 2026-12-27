@@ -42,7 +42,7 @@ from nexora.infrastructure.persistence.database.orm_models import (
 )
 from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 
-HEAD_REVISION = "20261221_0013"
+HEAD_REVISION = "20261225_0016"
 EXPECTED_NON_ORM_ARCHIVE_TABLES: frozenset[str] = frozenset(
     {
         "sync_legacy_0011_conexiones_archive",
@@ -817,8 +817,16 @@ def test_full_chain_0001_to_head_preserves_all_phase_columns_and_0009_drafts(
     tables_with_drafts = ALL_PHASE0_TO_2_TABLES + ("borradores_generacion_horario",)
     snap_with_drafts = _snapshot_tables(db_path, tables_with_drafts)
 
-    # 5. Verificar individualmente cada revision posterior a 0009 (0010, 0011, 0012 y 0013/head)
-    for rev in ("20261214_0010", "20261216_0011", "20261216_0012", HEAD_REVISION):
+    # 5. Verificar individualmente cada revision posterior a 0009 (0010..0016/head)
+    for rev in (
+        "20261214_0010",
+        "20261216_0011",
+        "20261216_0012",
+        "20261221_0013",
+        "20261224_0014",
+        "20261225_0015",
+        HEAD_REVISION,
+    ):
         run_safe_migrations(db_path, backups_dir, target_revision=rev)
         verify_sqlite_integrity(db_path)
         assert _get_alembic_version(db_path) == rev
@@ -856,3 +864,257 @@ def test_full_chain_0001_to_head_preserves_all_phase_columns_and_0009_drafts(
             assert conn.execute(text("PRAGMA foreign_key_check;")).fetchall() == []
     finally:
         checkpoint_and_dispose(eng_head)
+
+
+def test_migration_0013_to_0014_preserves_assisgo_operations_and_roundtrips(
+    tmp_path: Path,
+) -> None:
+    """Auditoria 5: verifica 0013 -> 0014 -> 0013 -> 0014 preservando operaciones y nuevas columnas."""
+    db_path = tmp_path / "data" / "nexora_0014_assisgo.db"
+    backups_dir = tmp_path / "backups"
+    cfg = build_alembic_config(db_path)
+
+    run_safe_migrations(db_path, backups_dir, target_revision="20261221_0013")
+    assert _get_alembic_version(db_path) == "20261221_0013"
+    ids0 = _seed_phase0(db_path)
+
+    eng = create_sqlite_engine(db_path)
+    try:
+        with eng.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO conversaciones (id, usuario_id, titulo, contexto_modulo, "
+                    "resumen_comprimido, tokens_acumulados, created_at, updated_at) "
+                    "VALUES (1, :uid, 'Hilo 0013', 'tasks', '', 50, '2026-12-21 10:00:00', '2026-12-21 10:00:00')"
+                ),
+                {"uid": ids0["usuario_id"]},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO operaciones_asistente (id, conversacion_id, mensaje_id, tool_name, "
+                    "tipo_permiso, parametros_json, preview_json, state_fingerprint, expires_at, "
+                    "estado, resultado_json, confirmado_at, created_at) "
+                    "VALUES (10, 1, NULL, 'prepare_create_activity', 'write', '{\"nombre\":\"T1\"}', "
+                    "'{\"title\":\"T1\"}', 'abc123fp', NULL, 'pending_confirmation', '{}', NULL, "
+                    "'2026-12-21 10:01:00')"
+                )
+            )
+    finally:
+        checkpoint_and_dispose(eng)
+
+    # Upgrade 0013 -> 0014
+    run_safe_migrations(db_path, backups_dir, target_revision="20261224_0014")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261224_0014"
+
+    eng14 = create_sqlite_engine(db_path)
+    try:
+        with eng14.begin() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT id, tool_name, estado, state_fingerprint, idempotency_key "
+                    "FROM operaciones_asistente WHERE id = 10"
+                )
+            ).fetchone()
+            assert row is not None
+            assert row[0] == 10
+            assert row[1] == "prepare_create_activity"
+            assert row[2] == "pending_confirmation"
+            assert row[3] == "abc123fp"
+            assert row[4] == "legacy_op_10"
+            # Confirmar que el nuevo estado 'executing' es aceptado por el CHECK
+            conn.execute(
+                text("UPDATE operaciones_asistente SET estado = 'executing' WHERE id = 10")
+            )
+    finally:
+        checkpoint_and_dispose(eng14)
+
+    # Downgrade 0014 -> 0013 convierte 'executing' a 'failed' sin perdida de fila
+    command.downgrade(cfg, "20261221_0013")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261221_0013"
+
+    eng13 = create_sqlite_engine(db_path)
+    try:
+        with eng13.begin() as conn:
+            row_down = conn.execute(
+                text("SELECT id, estado FROM operaciones_asistente WHERE id = 10")
+            ).fetchone()
+            assert row_down == (10, "failed")
+    finally:
+        checkpoint_and_dispose(eng13)
+
+    # Re-upgrade 0013 -> 0014 sin duplicados
+    command.upgrade(cfg, "20261224_0014")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261224_0014"
+
+
+def test_migration_0014_to_0015_preserves_sync_runs_and_creates_audit_table(
+    tmp_path: Path,
+) -> None:
+    """Auditoria 5 R3: verifica 0014 -> 0015 -> 0014 -> 0015 preservando registros_sincronizacion."""
+    db_path = tmp_path / "data" / "nexora_0015_audit.db"
+    backups_dir = tmp_path / "backups"
+    cfg = build_alembic_config(db_path)
+
+    run_safe_migrations(db_path, backups_dir, target_revision="20261224_0014")
+    assert _get_alembic_version(db_path) == "20261224_0014"
+    ids0 = _seed_phase0(db_path)
+
+    eng = create_sqlite_engine(db_path)
+    try:
+        with eng.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO conexiones_externas (id, usuario_id, proveedor, cuenta_etiqueta, "
+                    "keyring_ref_id, url_masked, color_hex, habilitada, estado, last_error, "
+                    "created_at, updated_at) "
+                    "VALUES (5, :uid, 'ics_url', 'Cal 0014', 'ref_5', 'https://ex.org/***', "
+                    "'#0E7490', 1, 'activa', '', '2026-12-24 10:00:00', '2026-12-24 10:00:00')"
+                ),
+                {"uid": ids0["usuario_id"]},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO registros_sincronizacion (id, conexion_id, tipo_disparo, "
+                    "iniciado_at, finalizado_at, estado, creados, actualizados, eliminados, "
+                    "rechazados, omitidos, detalle_errores_json) "
+                    "VALUES (50, 5, 'manual', '2026-12-24 10:01:00', '2026-12-24 10:01:05', "
+                    "'success', 3, 1, 0, 0, 0, '[]')"
+                )
+            )
+    finally:
+        checkpoint_and_dispose(eng)
+
+    # Upgrade 0014 -> 0015
+    run_safe_migrations(db_path, backups_dir, target_revision="20261225_0015")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261225_0015"
+
+    eng15 = create_sqlite_engine(db_path)
+    try:
+        insp = sa_inspect(eng15)
+        assert "operaciones_asistente_auditoria" in insp.get_table_names()
+        sync_cols = {c["name"] for c in insp.get_columns("registros_sincronizacion")}
+        assert {"idempotency_key", "assisgo_operation_id"}.issubset(sync_cols)
+        with eng15.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT id, conexion_id, estado, creados, idempotency_key, assisgo_operation_id "
+                    "FROM registros_sincronizacion WHERE id = 50"
+                )
+            ).fetchone()
+            assert row == (50, 5, "success", 3, None, None)
+    finally:
+        checkpoint_and_dispose(eng15)
+
+    # Downgrade 0015 -> 0014 preserva registros_sincronizacion
+    command.downgrade(cfg, "20261224_0014")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261224_0014"
+
+    eng14 = create_sqlite_engine(db_path)
+    try:
+        with eng14.connect() as conn:
+            row_down = conn.execute(
+                text("SELECT id, estado, creados FROM registros_sincronizacion WHERE id = 50")
+            ).fetchone()
+            assert row_down == (50, "success", 3)
+    finally:
+        checkpoint_and_dispose(eng14)
+
+    # Re-upgrade 0014 -> 0015 sin duplicados
+    command.upgrade(cfg, "20261225_0015")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261225_0015"
+
+
+def test_migration_0015_to_0016_preserves_sync_runs_and_response_columns(
+    tmp_path: Path,
+) -> None:
+    """Auditoria 5 H-02 ampliacion: 0015 -> 0016 -> 0015 -> 0016 preservando registros_sincronizacion."""
+    db_path = tmp_path / "data" / "nexora_0016_sync_resp.db"
+    backups_dir = tmp_path / "backups"
+    cfg = build_alembic_config(db_path)
+
+    run_safe_migrations(db_path, backups_dir, target_revision="20261225_0015")
+    assert _get_alembic_version(db_path) == "20261225_0015"
+    ids0 = _seed_phase0(db_path)
+
+    eng = create_sqlite_engine(db_path)
+    try:
+        with eng.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO conexiones_externas (id, usuario_id, proveedor, cuenta_etiqueta, "
+                    "keyring_ref_id, url_masked, color_hex, habilitada, estado, last_error, "
+                    "created_at, updated_at) "
+                    "VALUES (9, :uid, 'ics_url', 'Cal 0015', 'ref_9', 'https://ex.org/***', "
+                    "'#0E7490', 1, 'activa', '', '2026-12-25 10:00:00', '2026-12-25 10:00:00')"
+                ),
+                {"uid": ids0["usuario_id"]},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO registros_sincronizacion (id, conexion_id, tipo_disparo, "
+                    "iniciado_at, finalizado_at, estado, creados, actualizados, eliminados, "
+                    "rechazados, omitidos, detalle_errores_json, idempotency_key, assisgo_operation_id) "
+                    "VALUES (90, 9, 'assisgo', '2026-12-25 10:01:00', '2026-12-25 10:01:05', "
+                    "'success', 2, 0, 0, 0, 0, '[]', 'idem-0015-90', 77)"
+                )
+            )
+    finally:
+        checkpoint_and_dispose(eng)
+
+    # Upgrade 0015 -> 0016
+    run_safe_migrations(db_path, backups_dir, target_revision="20261225_0016")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261225_0016"
+
+    eng16 = create_sqlite_engine(db_path)
+    try:
+        insp = sa_inspect(eng16)
+        cols = {c["name"] for c in insp.get_columns("registros_sincronizacion")}
+        assert {
+            "response_status_code",
+            "response_not_modified",
+            "response_etag",
+            "response_last_modified",
+            "response_payload_bytes",
+            "response_persisted_at",
+        }.issubset(cols)
+        with eng16.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT id, idempotency_key, assisgo_operation_id, response_status_code "
+                    "FROM registros_sincronizacion WHERE id = 90"
+                )
+            ).fetchone()
+            assert row == (90, "idem-0015-90", 77, None)
+    finally:
+        checkpoint_and_dispose(eng16)
+
+    # Downgrade 0016 -> 0015 preserva la fila integra
+    command.downgrade(cfg, "20261225_0015")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261225_0015"
+
+    eng15 = create_sqlite_engine(db_path)
+    try:
+        with eng15.connect() as conn:
+            row_down = conn.execute(
+                text(
+                    "SELECT id, idempotency_key, assisgo_operation_id "
+                    "FROM registros_sincronizacion WHERE id = 90"
+                )
+            ).fetchone()
+            assert row_down == (90, "idem-0015-90", 77)
+    finally:
+        checkpoint_and_dispose(eng15)
+
+    # Re-upgrade 0015 -> 0016
+    command.upgrade(cfg, "20261225_0016")
+    verify_sqlite_integrity(db_path)
+    assert _get_alembic_version(db_path) == "20261225_0016"
+

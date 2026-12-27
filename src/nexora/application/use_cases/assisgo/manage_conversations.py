@@ -17,8 +17,15 @@ from nexora.domain.exceptions.errors import DomainValidationError
 
 _VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".m4v"})
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
-_DOCUMENT_EXTENSIONS = frozenset({".pdf", ".docx", ".txt", ".md", ".csv", ".json"})
+_BINARY_DOC_EXTENSIONS = frozenset({".pdf", ".docx"})
+_TEXT_DOC_EXTENSIONS = frozenset({".txt", ".md", ".csv", ".json"})
+_DOCUMENT_EXTENSIONS = _BINARY_DOC_EXTENSIONS | _TEXT_DOC_EXTENSIONS
 _TRANSCRIPT_EXTENSIONS = frozenset({".vtt", ".srt"})
+
+# Limites explicitos de tamano antes de leer/procesar en memoria (Auditoria 5)
+MAX_DOCUMENT_BYTES = 15 * 1024 * 1024  # 15 MB para PDF / DOCX
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB para imagenes OCR
+MAX_TEXT_BYTES = 2 * 1024 * 1024  # 2 MB para TXT / MD / CSV / JSON / SRT / VTT
 
 
 class ManageAssisGoConversationsUseCase:
@@ -92,6 +99,26 @@ class ManageAssisGoConversationsUseCase:
             raise DomainValidationError(
                 "La interpretación de archivos de video está fuera del alcance de AssisGo v1.3. "
                 "Puedes adjuntar documentos (PDF, DOCX, TXT, MD), imágenes o transcripciones."
+            )
+
+        # Validar tamano ANTES de cargar el archivo en memoria o invocar OCR/parser
+        size_bytes = file_path.stat().st_size
+        if size_bytes <= 0:
+            raise DomainValidationError(f"El archivo «{file_path.name}» está vacío.")
+        if ext in _IMAGE_EXTENSIONS and size_bytes > MAX_IMAGE_BYTES:
+            raise DomainValidationError(
+                f"La imagen «{file_path.name}» supera el límite máximo permitido de "
+                f"{MAX_IMAGE_BYTES // (1024 * 1024)} MB para AssisGo."
+            )
+        if ext in _BINARY_DOC_EXTENSIONS and size_bytes > MAX_DOCUMENT_BYTES:
+            raise DomainValidationError(
+                f"El documento «{file_path.name}» supera el límite máximo permitido de "
+                f"{MAX_DOCUMENT_BYTES // (1024 * 1024)} MB para AssisGo."
+            )
+        if (ext in _TEXT_DOC_EXTENSIONS or ext in _TRANSCRIPT_EXTENSIONS) and size_bytes > MAX_TEXT_BYTES:
+            raise DomainValidationError(
+                f"El archivo de texto/transcripción «{file_path.name}» supera el límite máximo "
+                f"permitido de {MAX_TEXT_BYTES // (1024 * 1024)} MB para AssisGo."
             )
 
         if ext in _IMAGE_EXTENSIONS:

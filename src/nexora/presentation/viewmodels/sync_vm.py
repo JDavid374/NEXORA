@@ -25,6 +25,7 @@ from nexora.application.dto.sync_dto import (
     UpdateIcsSubscriptionCommand,
     UpsertNotificationPrefCommand,
 )
+from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.application.use_cases.calendar.import_ics_calendar import ImportIcsCalendarUseCase
 from nexora.application.use_cases.sync.export_ics_calendar import ExportIcsCalendarUseCase
 from nexora.application.use_cases.sync.manage_ics_subscriptions import (
@@ -45,7 +46,6 @@ from nexora.infrastructure.configuration.paths import AppPaths
 from nexora.infrastructure.configuration.schema import NexoraConfig
 from nexora.infrastructure.logging.logger_config import redact_secrets
 from nexora.infrastructure.notifications.in_app_notifier import InAppNotifier
-from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 from nexora.presentation.qt_event_bridge import QtEventBusBridge
 from nexora.presentation.viewmodels.app_shell_vm import AppShellViewModel
 from nexora.presentation.viewmodels.base_viewmodel import BaseViewModel, WorkerPool
@@ -92,7 +92,7 @@ class SyncViewModel(BaseViewModel):
     def __init__(
         self,
         *,
-        uow_factory: Callable[[], SqlAlchemyUnitOfWork],
+        uow_factory: Callable[[], UnitOfWorkPort],
         subscription_uc: ManageIcsSubscriptionsUseCase,
         sync_uc: SyncIcsSubscriptionsUseCase,
         import_ics_uc: ImportIcsCalendarUseCase,

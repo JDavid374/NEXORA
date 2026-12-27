@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import contextlib
 import logging
 import os
 import shutil
@@ -13,7 +14,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QUrl
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 from PySide6.QtWidgets import QApplication
@@ -22,7 +24,9 @@ from nexora import __app_name__, __version__
 from nexora.infrastructure.configuration.paths import resolve_app_paths
 
 if TYPE_CHECKING:
+    from nexora.bootstrap import AppContainer
     from nexora.infrastructure.configuration.schema import WindowConfig
+    from nexora.presentation.tray_controller import SystemTrayController
 
 logger = logging.getLogger(__name__)
 
@@ -179,161 +183,250 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not app_icon.isNull():
         app.setWindowIcon(app_icon)
 
-    engine = QQmlApplicationEngine()
-
-    # Mostrar Splash Screen de inmediato (~300 ms) antes de importar bootstrap/SQLAlchemy/Alembic
-    t_start = time.monotonic()
+    qml_engine = QQmlApplicationEngine()
+    engine: QQmlApplicationEngine | None = qml_engine
     splash_obj: object | None = None
-    splash_qml = paths.qml_dir / "components" / "NexoraSplash.qml"
-    if splash_qml.exists():
-        comp = QQmlComponent(engine, QUrl.fromLocalFile(str(splash_qml)))
-        splash_obj = comp.create()
+    root_window: object | None = None
+    container: AppContainer | None = None
+    tray_controller: SystemTrayController | None = None
+    teardown_qml_fn: Callable[[QQmlApplicationEngine | None], None] | None = None
+    disconnect_callbacks: list[Callable[[], object]] = []
+
+    def _teardown_runtime() -> None:
+        nonlocal engine, splash_obj, root_window, tray_controller
+
+        # 1. Desconectar senales registradas en main() para evitar retencion de closures
+        callbacks = list(disconnect_callbacks)
+        disconnect_callbacks.clear()
+        for disconnect_cb in callbacks:
+            with contextlib.suppress(RuntimeError, TypeError):
+                disconnect_cb()
+
+        # 2. Cerrar/destruir splash si aun sigue valido
         if splash_obj is not None:
-            if isinstance(splash_obj, QWindow) and not app_icon.isNull():
-                splash_obj.setIcon(app_icon)
-            logo_path = paths.branding_dir / "Logotipo NEXORA.png"
-            if logo_path.exists():
-                splash_obj.setProperty("logoUrl", QUrl.fromLocalFile(str(logo_path)).toString())
-            start_msg = (
-                "Iniciando en modo desarrollador (sin persistencia)..."
-                if cli_args.dev_ephemeral
-                else "Iniciando aplicación..."
-            )
-            _pump_splash(app, splash_obj, start_msg, 10)
+            if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):
+                if isinstance(splash_obj, QWindow):
+                    splash_obj.hide()
+                splash_obj.deleteLater()
+            splash_obj = None
 
-    _pump_splash(app, splash_obj, "Cargando motor de la aplicación...", 22)
-    from nexora.bootstrap import build_app_container, load_embedded_fonts, wire_qml_engine
-    from nexora.infrastructure.logging.logger_config import close_logging_handlers
+        # 3. Destruir ventana raiz y motor QML ANTES de apagar/liberar el AppContainer
+        current_engine = engine
+        engine = None
+        root_window = None
+        if current_engine is not None:
+            if teardown_qml_fn is not None:
+                teardown_qml_fn(current_engine)
+            elif shiboken6.isValid(current_engine):
+                for obj in list(current_engine.rootObjects()):
+                    if shiboken6.isValid(obj):
+                        if isinstance(obj, QWindow):
+                            obj.hide()
+                        obj.deleteLater()
+                current_engine.clearComponentCache()
+                current_engine.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    _pump_splash(app, splash_obj, "Cargando tipografías...", 28)
-    load_embedded_fonts(paths.fonts_dir, strict=True)
+        # 4. Limpiar controlador de bandeja del sistema
+        current_tray = tray_controller
+        tray_controller = None
+        if current_tray is not None:
+            current_tray.cleanup()
+            if shiboken6.isValid(current_tray):
+                current_tray.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    container = build_app_container(
-        ephemeral=bool(cli_args.dev_ephemeral),
-        ephemeral_copy_existing=bool(cli_args.dev_copy_data),
-        on_progress=lambda msg, pct: _pump_splash(app, splash_obj, msg, pct),
-    )
+        # 5. Apagar AppContainer (idempotente) solo despues de destruido el motor QML
+        if container is not None:
+            container.shutdown()
 
-    if container.ephemeral_root is not None:
-        ephemeral_dir = container.ephemeral_root
-
-        def _cleanup_ephemeral_atexit() -> None:
-            close_logging_handlers()
-            shutil.rmtree(ephemeral_dir, ignore_errors=True)
-
-        atexit.register(_cleanup_ephemeral_atexit)
-
-    _pump_splash(app, splash_obj, "Cargando interfaz principal...", 88)
     try:
-        wire_qml_engine(engine, container)
-    except Exception:
-        logger.exception("Error critico al inicializar recursos/QML de NEXORA.")
-        if splash_obj is not None:
-            splash_obj.close()  # type: ignore[attr-defined]
-        container.shutdown()
-        return 1
-
-    if not engine.rootObjects():
-        logger.error("No se pudo cargar Main.qml (rootObjects vacio).")
-        if splash_obj is not None:
-            splash_obj.close()  # type: ignore[attr-defined]
-        container.shutdown()
-        return 1
-
-    _pump_splash(app, splash_obj, "Listo", 100)
-    # Minimo suave de 450 ms para evitar parpadeo brusco si el arranque fue instantaneo
-    while (time.monotonic() - t_start) < 0.45:
-        app.processEvents()
-        time.sleep(0.015)
-
-    if splash_obj is not None:
-        splash_obj.close()  # type: ignore[attr-defined]
-        splash_obj.deleteLater()  # type: ignore[attr-defined]
-
-    root_window = engine.rootObjects()[0]
-    window_was_maximized = bool(container.config.window.maximized)
-    if isinstance(root_window, QWindow):
-        if not app_icon.isNull():
-            root_window.setIcon(app_icon)
-        apply_saved_window_geometry(
-            root_window,
-            container.config.window,
-            maximized=window_was_maximized,
-        )
-
-    from nexora.presentation.tray_controller import SystemTrayController
-
-    tray_controller = SystemTrayController(
-        app_icon=app_icon,
-        tooltip=f"{__app_name__} — Everything in sync.",
-        notifications_paused=container.config.notifications.notifications_paused,
-        parent=app,
-    )
-    container.shell_vm.set_tray_available(tray_controller.is_available)
-    if tray_controller.is_available:
-        app.setQuitOnLastWindowClosed(False)
-
-        def _restore_main_window() -> None:
-            if isinstance(root_window, QWindow):
-                reduced = bool(container.config.appearance.reduced_motion)
-                if not reduced:
-                    root_window.setOpacity(0.0)
-                apply_saved_window_geometry(
-                    root_window,
-                    container.config.window,
-                    maximized=window_was_maximized,
+        # Mostrar Splash Screen de inmediato (~300 ms) antes de importar bootstrap/SQLAlchemy/Alembic
+        t_start = time.monotonic()
+        splash_qml = paths.qml_dir / "components" / "NexoraSplash.qml"
+        if splash_qml.exists():
+            comp = QQmlComponent(qml_engine, QUrl.fromLocalFile(str(splash_qml)))
+            splash_obj = comp.create()
+            if splash_obj is not None:
+                if isinstance(splash_obj, QWindow) and not app_icon.isNull():
+                    splash_obj.setIcon(app_icon)
+                logo_path = paths.branding_dir / "Logotipo NEXORA.png"
+                if logo_path.exists():
+                    splash_obj.setProperty(
+                        "logoUrl", QUrl.fromLocalFile(str(logo_path)).toString()
+                    )
+                start_msg = (
+                    "Iniciando en modo desarrollador (sin persistencia)..."
+                    if cli_args.dev_ephemeral
+                    else "Iniciando aplicación..."
                 )
-                if not reduced:
-                    from PySide6.QtCore import QMetaObject
+                _pump_splash(app, splash_obj, start_msg, 10)
 
-                    QMetaObject.invokeMethod(root_window, "playRestoreAnimation")
-                else:
-                    root_window.setOpacity(1.0)
+        _pump_splash(app, splash_obj, "Cargando motor de la aplicación...", 22)
+        from nexora.bootstrap import (
+            build_app_container,
+            load_embedded_fonts,
+            teardown_qml_engine,
+            wire_qml_engine,
+        )
+        from nexora.infrastructure.logging.logger_config import close_logging_handlers
 
-        def _minimize_to_tray() -> None:
-            nonlocal window_was_maximized
-            if isinstance(root_window, QWindow):
-                is_max_now = bool(
-                    root_window.windowState()
-                    & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+        teardown_qml_fn = teardown_qml_engine
+
+        _pump_splash(app, splash_obj, "Cargando tipografías...", 28)
+        load_embedded_fonts(paths.fonts_dir, strict=True)
+
+        container = build_app_container(
+            ephemeral=bool(cli_args.dev_ephemeral),
+            ephemeral_copy_existing=bool(cli_args.dev_copy_data),
+            on_progress=lambda msg, pct: _pump_splash(app, splash_obj, msg, pct),
+        )
+
+        if container.ephemeral_root is not None:
+            ephemeral_dir = container.ephemeral_root
+
+            def _cleanup_ephemeral_atexit() -> None:
+                close_logging_handlers()
+                shutil.rmtree(ephemeral_dir, ignore_errors=True)
+
+            atexit.register(_cleanup_ephemeral_atexit)
+
+        _pump_splash(app, splash_obj, "Cargando interfaz principal...", 88)
+        try:
+            wire_qml_engine(qml_engine, container)
+        except Exception:
+            logger.exception("Error critico al inicializar recursos/QML de NEXORA.")
+            return 1
+
+        if not qml_engine.rootObjects():
+            logger.error("No se pudo cargar Main.qml (rootObjects vacio).")
+            return 1
+
+        _pump_splash(app, splash_obj, "Listo", 100)
+        # Minimo suave de 450 ms para evitar parpadeo brusco si el arranque fue instantaneo
+        while (time.monotonic() - t_start) < 0.45:
+            app.processEvents()
+            time.sleep(0.015)
+
+        if splash_obj is not None:
+            if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):
+                if isinstance(splash_obj, QWindow):
+                    splash_obj.close()
+                splash_obj.deleteLater()
+            splash_obj = None
+
+        root_window = qml_engine.rootObjects()[0]
+        window_was_maximized = bool(container.config.window.maximized)
+        if isinstance(root_window, QWindow):
+            if not app_icon.isNull():
+                root_window.setIcon(app_icon)
+            apply_saved_window_geometry(
+                root_window,
+                container.config.window,
+                maximized=window_was_maximized,
+            )
+
+        from nexora.presentation.tray_controller import SystemTrayController
+
+        tray_controller = SystemTrayController(
+            app_icon=app_icon,
+            tooltip=f"{__app_name__} — Everything in sync.",
+            notifications_paused=container.config.notifications.notifications_paused,
+            parent=app,
+        )
+        container.shell_vm.set_tray_available(tray_controller.is_available)
+        if tray_controller.is_available:
+            app.setQuitOnLastWindowClosed(False)
+            active_container = container
+            active_tray = tray_controller
+
+            def _restore_main_window() -> None:
+                if isinstance(root_window, QWindow) and shiboken6.isValid(root_window):
+                    reduced = bool(active_container.config.appearance.reduced_motion)
+                    if not reduced:
+                        root_window.setOpacity(0.0)
+                    apply_saved_window_geometry(
+                        root_window,
+                        active_container.config.window,
+                        maximized=window_was_maximized,
+                    )
+                    if not reduced:
+                        from PySide6.QtCore import QMetaObject
+
+                        QMetaObject.invokeMethod(root_window, "playRestoreAnimation")
+                    else:
+                        root_window.setOpacity(1.0)
+
+            def _minimize_to_tray() -> None:
+                nonlocal window_was_maximized
+                if isinstance(root_window, QWindow) and shiboken6.isValid(root_window):
+                    is_max_now = bool(
+                        root_window.windowState()
+                        & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+                    )
+                    window_was_maximized = is_max_now
+                    active_container.config.window.maximized = is_max_now
+                    active_container.config_manager.save(active_container.config)
+                    root_window.hide()
+                    active_tray.notify_minimized_once()
+
+            def _toggle_pause_from_tray() -> None:
+                new_paused = not active_container.config.notifications.notifications_paused
+                active_container.settings_vm.setNotificationsPaused(new_paused)
+                active_tray.set_notifications_paused(new_paused)
+
+            def _quit_from_tray() -> None:
+                active_container.shell_vm.prepareShutdown()
+                active_tray.cleanup()
+                app.quit()
+
+            def _on_settings_changed_for_tray() -> None:
+                active_tray.set_notifications_paused(
+                    active_container.config.notifications.notifications_paused
                 )
-                window_was_maximized = is_max_now
-                container.config.window.maximized = is_max_now
-                container.config_manager.save(container.config)
-                root_window.hide()
-                tray_controller.notify_minimized_once()
 
-        def _toggle_pause_from_tray() -> None:
-            new_paused = not container.config.notifications.notifications_paused
-            container.settings_vm.setNotificationsPaused(new_paused)
-            tray_controller.set_notifications_paused(new_paused)
+            def _on_reminder_for_tray(
+                title: str,
+                msg: str,
+                _etype: str,
+                _eid: int,
+                _key: str,
+            ) -> None:
+                active_tray.show_desktop_notification(title, msg)
 
-        def _quit_from_tray() -> None:
-            container.shell_vm.prepareShutdown()
-            tray_controller.cleanup()
-            app.quit()
-
-        tray_controller.restoreRequested.connect(_restore_main_window)
-        tray_controller.togglePauseRequested.connect(_toggle_pause_from_tray)
-        tray_controller.quitRequested.connect(_quit_from_tray)
-        container.shell_vm.minimizeToTrayRequested.connect(_minimize_to_tray)
-        container.settings_vm.settingsChanged.connect(
-            lambda: tray_controller.set_notifications_paused(
-                container.config.notifications.notifications_paused
+            active_tray.restoreRequested.connect(_restore_main_window)
+            active_tray.togglePauseRequested.connect(_toggle_pause_from_tray)
+            active_tray.quitRequested.connect(_quit_from_tray)
+            active_container.shell_vm.minimizeToTrayRequested.connect(_minimize_to_tray)
+            active_container.settings_vm.settingsChanged.connect(_on_settings_changed_for_tray)
+            active_container.reminder_scheduler.reminderTriggered.connect(_on_reminder_for_tray)
+            disconnect_callbacks.extend(
+                [
+                    lambda: active_tray.restoreRequested.disconnect(_restore_main_window),
+                    lambda: active_tray.togglePauseRequested.disconnect(_toggle_pause_from_tray),
+                    lambda: active_tray.quitRequested.disconnect(_quit_from_tray),
+                    lambda: active_container.shell_vm.minimizeToTrayRequested.disconnect(
+                        _minimize_to_tray
+                    ),
+                    lambda: active_container.settings_vm.settingsChanged.disconnect(
+                        _on_settings_changed_for_tray
+                    ),
+                    lambda: active_container.reminder_scheduler.reminderTriggered.disconnect(
+                        _on_reminder_for_tray
+                    ),
+                ]
             )
-        )
-        container.reminder_scheduler.reminderTriggered.connect(
-            lambda title, msg, _etype, _eid, _key: tray_controller.show_desktop_notification(
-                title, msg
-            )
-        )
 
-    def _on_about_to_quit() -> None:
-        tray_controller.cleanup()
-        container.shutdown()
+        def _on_about_to_quit() -> None:
+            _teardown_runtime()
 
-    app.aboutToQuit.connect(_on_about_to_quit)
-    return int(app.exec())
+        app.aboutToQuit.connect(_on_about_to_quit)
+        disconnect_callbacks.append(lambda: app.aboutToQuit.disconnect(_on_about_to_quit))
+        return int(app.exec())
+    finally:
+        _teardown_runtime()
 
 
 if __name__ == "__main__":

@@ -141,6 +141,25 @@ Window {
         }
     }
 
+    readonly property bool _tabBlockedByControl: {
+        var focused = rootWindow.activeFocusItem
+        if (!focused)
+            return false
+        // Nunca interferir con campos de texto editables ni combos/selectores (C++ Q_PROPERTY seguros)
+        if (focused.cursorPosition !== undefined && !focused.readOnly)
+            return true
+        if (focused.popup !== undefined || focused.stepSize !== undefined)
+            return true
+        // Si el foco esta dentro de un Popup modal abierto (formularios CRUD, dialogos), respetar navegacion Tab
+        var cur = focused
+        while (cur) {
+            if (cur === Overlay.overlay)
+                return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     // Atajos de teclado globales
     Shortcut { sequence: "Ctrl+1"; onActivated: appRouter.navigate("dashboard") }
     Shortcut { sequence: "Ctrl+2"; onActivated: appRouter.navigate("planner") }
@@ -153,17 +172,8 @@ Window {
     Shortcut {
         sequence: "Tab"
         context: Qt.WindowShortcut
-        enabled: !exitDialog.isOpen
-        onActivated: {
-            var focused = rootWindow.activeFocusItem
-            if (focused && (
-                (focused.hasOwnProperty("cursorPosition") && !focused.readOnly)
-                || focused.hasOwnProperty("popup")
-            )) {
-                return
-            }
-            appShell.toggleAssisGoDrawer()
-        }
+        enabled: !exitDialog.isOpen && !rootWindow._tabBlockedByControl
+        onActivated: appShell.toggleAssisGoDrawer()
     }
     Shortcut {
         sequence: "Escape"

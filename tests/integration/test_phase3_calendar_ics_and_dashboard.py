@@ -24,6 +24,7 @@ from nexora.domain.enums.domain_enums import CalendarEventType
 from nexora.infrastructure.persistence.database.engine import verify_sqlite_integrity
 from nexora.infrastructure.persistence.database.orm_models import CapacidadDiariaORM
 from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
+from tests.conftest import teardown_qml_session
 
 _SAMPLE_ICS = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -224,5 +225,4 @@ def test_phase3_calendar_vm_dashboard_settings_and_qml_zero_warnings(
         container.router.navigate("settings")
         assert warnings == [], f"Warnings QML inesperados en Fase 3: {warnings}"
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)

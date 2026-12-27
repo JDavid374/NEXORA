@@ -75,6 +75,22 @@ def _orm_to_run(row: RegistroSincronizacionORM) -> RegistroSincronizacion:
         rechazados=int(row.rechazados),
         omitidos=int(row.omitidos),
         detalle_errores_json=str(row.detalle_errores_json or "[]"),
+        idempotency_key=row.idempotency_key,
+        assisgo_operation_id=(
+            int(row.assisgo_operation_id) if row.assisgo_operation_id is not None else None
+        ),
+        response_status_code=(
+            int(row.response_status_code) if row.response_status_code is not None else None
+        ),
+        response_not_modified=(
+            bool(row.response_not_modified) if row.response_not_modified is not None else None
+        ),
+        response_etag=row.response_etag,
+        response_last_modified=row.response_last_modified,
+        response_payload_bytes=bytes(row.response_payload_bytes)
+        if row.response_payload_bytes is not None
+        else None,
+        response_persisted_at=_to_utc(row.response_persisted_at),
     )
 
 
@@ -231,10 +247,76 @@ class SyncRepository:
             rechazados=max(0, int(run.rechazados)),
             omitidos=max(0, int(run.omitidos)),
             detalle_errores_json=run.detalle_errores_json or "[]",
+            idempotency_key=(
+                run.idempotency_key.strip()[:64] if run.idempotency_key and run.idempotency_key.strip() else None
+            ),
+            assisgo_operation_id=(
+                int(run.assisgo_operation_id) if run.assisgo_operation_id is not None else None
+            ),
+            response_status_code=run.response_status_code,
+            response_not_modified=run.response_not_modified,
+            response_etag=run.response_etag[:255] if run.response_etag else None,
+            response_last_modified=(
+                run.response_last_modified[:128] if run.response_last_modified else None
+            ),
+            response_payload_bytes=run.response_payload_bytes,
+            response_persisted_at=_to_utc(run.response_persisted_at),
         )
         self._session.add(row)
         self._session.flush()
         return _orm_to_run(row)
+
+    def get_sync_run(self, run_id: int) -> RegistroSincronizacion | None:
+        row = self._session.get(RegistroSincronizacionORM, int(run_id))
+        return _orm_to_run(row) if row is not None else None
+
+    def persist_sync_run_response(
+        self,
+        run_id: int,
+        *,
+        status_code: int,
+        not_modified: bool,
+        etag: str | None,
+        last_modified: str | None,
+        payload_bytes: bytes | None,
+        persisted_at_utc: datetime,
+    ) -> RegistroSincronizacion:
+        row = self._session.get(RegistroSincronizacionORM, int(run_id))
+        if row is None:
+            raise PersistenceError(f"RegistroSincronizacion #{run_id} no encontrado.")
+        row.response_status_code = int(status_code)
+        row.response_not_modified = bool(not_modified)
+        row.response_etag = etag[:255] if etag else None
+        row.response_last_modified = last_modified[:128] if last_modified else None
+        row.response_payload_bytes = payload_bytes
+        row.response_persisted_at = _to_utc(persisted_at_utc) or datetime.now(UTC)
+        self._session.flush()
+        return _orm_to_run(row)
+
+    def clear_sync_run_response_payload(self, run_id: int) -> None:
+        row = self._session.get(RegistroSincronizacionORM, int(run_id))
+        if row is not None:
+            row.response_payload_bytes = None
+            self._session.flush()
+
+    def list_abandoned_runs_with_persisted_response(
+        self,
+        *,
+        exclude_run_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+    ) -> list[RegistroSincronizacion]:
+        stmt = select(RegistroSincronizacionORM).where(
+            RegistroSincronizacionORM.estado == SyncRunStatus.RUNNING.value,
+            RegistroSincronizacionORM.response_persisted_at.is_not(None),
+            RegistroSincronizacionORM.response_status_code.is_not(None),
+        )
+        excluded = [int(rid) for rid in exclude_run_ids if rid is not None]
+        if excluded:
+            stmt = stmt.where(RegistroSincronizacionORM.id.not_in(excluded))
+        if older_than_utc is not None:
+            stmt = stmt.where(RegistroSincronizacionORM.iniciado_at <= _to_utc(older_than_utc))
+        rows = self._session.scalars(stmt.order_by(RegistroSincronizacionORM.id.asc())).all()
+        return [_orm_to_run(r) for r in rows]
 
     def update_sync_run(self, run: RegistroSincronizacion) -> RegistroSincronizacion:
         if run.id is None:
@@ -250,8 +332,38 @@ class SyncRepository:
         row.rechazados = max(0, int(run.rechazados))
         row.omitidos = max(0, int(run.omitidos))
         row.detalle_errores_json = run.detalle_errores_json or "[]"
+        if run.idempotency_key is not None:
+            row.idempotency_key = run.idempotency_key.strip()[:64] or None
+        if run.assisgo_operation_id is not None:
+            row.assisgo_operation_id = int(run.assisgo_operation_id)
         self._session.flush()
         return _orm_to_run(row)
+
+    def get_sync_run_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> RegistroSincronizacion | None:
+        key = idempotency_key.strip()
+        if not key:
+            return None
+        stmt = (
+            select(RegistroSincronizacionORM)
+            .where(RegistroSincronizacionORM.idempotency_key == key)
+            .limit(1)
+        )
+        row = self._session.scalar(stmt)
+        return _orm_to_run(row) if row is not None else None
+
+    def list_sync_runs_by_operation(
+        self,
+        operation_id: int,
+    ) -> list[RegistroSincronizacion]:
+        stmt = (
+            select(RegistroSincronizacionORM)
+            .where(RegistroSincronizacionORM.assisgo_operation_id == int(operation_id))
+            .order_by(RegistroSincronizacionORM.id.asc())
+        )
+        return [_orm_to_run(r) for r in self._session.scalars(stmt).all()]
 
     def list_sync_runs(
         self,
@@ -278,9 +390,10 @@ class SyncRepository:
         older_than_utc: datetime | None = None,
         finished_at_utc: datetime | None = None,
     ) -> list[RegistroSincronizacion]:
-        """Marca como `failed` ejecuciones huerfanas en estado `running` sin alterar historial valido."""
+        """Marca como `failed` corridas huerfanas en `running` SIN respuesta ICS persistida (estado incierto)."""
         stmt = select(RegistroSincronizacionORM).where(
-            RegistroSincronizacionORM.estado == SyncRunStatus.RUNNING.value
+            RegistroSincronizacionORM.estado == SyncRunStatus.RUNNING.value,
+            RegistroSincronizacionORM.response_persisted_at.is_(None),
         )
         excluded = [int(rid) for rid in exclude_run_ids if rid is not None]
         if excluded:

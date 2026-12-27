@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     Time,
@@ -1037,7 +1038,9 @@ class RegistroSincronizacionORM(Base):
         CheckConstraint("eliminados >= 0", name="ck_registros_sync_eliminados"),
         CheckConstraint("rechazados >= 0", name="ck_registros_sync_rechazados"),
         CheckConstraint("omitidos >= 0", name="ck_registros_sync_omitidos"),
+        UniqueConstraint("idempotency_key", name="uq_registros_sync_idempotency_key"),
         Index("ix_registros_sync_conn_inicio", "conexion_id", "iniciado_at"),
+        Index("ix_registros_sync_assisgo_op", "assisgo_operation_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -1056,6 +1059,16 @@ class RegistroSincronizacionORM(Base):
     rechazados: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     omitidos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     detalle_errores_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    assisgo_operation_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_not_modified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    response_etag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    response_last_modified: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    response_payload_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    response_persisted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     conexion: Mapped[ConexionExternaORM] = relationship(back_populates="registros")
 
@@ -1158,9 +1171,10 @@ class OperacionAsistenteORM(Base):
     __table_args__ = (
         CheckConstraint("tipo_permiso IN ('read', 'write')", name="ck_op_asistente_permiso"),
         CheckConstraint(
-            "estado IN ('executed', 'pending_confirmation', 'confirmed', 'rejected', 'expired_stale', 'failed')",
+            "estado IN ('executed', 'pending_confirmation', 'executing', 'confirmed', 'rejected', 'expired_stale', 'failed')",
             name="ck_op_asistente_estado",
         ),
+        UniqueConstraint("idempotency_key", name="uq_op_asistente_idempotency_key"),
         Index("ix_op_asistente_conv_estado", "conversacion_id", "estado"),
     )
 
@@ -1185,6 +1199,33 @@ class OperacionAsistenteORM(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     conversacion: Mapped[ConversacionORM] = relationship(back_populates="operaciones")
+
+
+class OperacionAsistenteAuditoriaORM(Base):
+    """Recibo transaccional inequivoco de ejecucion de mutaciones de AssisGo (entidad 32)."""
+
+    __tablename__ = "operaciones_asistente_auditoria"
+    __table_args__ = (
+        UniqueConstraint("operacion_id", name="uq_op_audit_operacion_id"),
+        UniqueConstraint("idempotency_key", name="uq_op_audit_idempotency_key"),
+        Index("ix_op_audit_tool_entidad", "tool_name", "entidad_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    operacion_id: Mapped[int] = mapped_column(
+        ForeignKey("operaciones_asistente.id", ondelete="CASCADE"), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    entidad_tipo: Mapped[str] = mapped_column(String(48), nullable=False)
+    entidad_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pre_state_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    post_state_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    executed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
 

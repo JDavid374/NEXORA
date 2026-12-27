@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -33,6 +34,7 @@ from nexora.application.dto.tasks_dto import (
     ReorganizePlanCommand,
     UpdateActivityCommand,
 )
+from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.application.use_cases.calendar.manage_calendar_events import (
     ManageCalendarEventsUseCase,
 )
@@ -48,6 +50,10 @@ from nexora.application.use_cases.sync.manage_ics_subscriptions import (
 )
 from nexora.application.use_cases.sync.sync_ics_subscriptions import (
     SyncIcsSubscriptionsUseCase,
+    compute_single_subscription_fingerprint,
+    derive_batch_subscription_idempotency_key,
+    serialize_external_event_for_fingerprint,
+    serialize_subscription_for_fingerprint,
 )
 from nexora.application.use_cases.tasks.generate_development_plan import (
     GenerateDevelopmentPlanUseCase,
@@ -56,17 +62,22 @@ from nexora.application.use_cases.tasks.manage_activities import ManageActivitie
 from nexora.application.use_cases.tasks.reorganize_development_plan import (
     ReorganizeDevelopmentPlanUseCase,
 )
+from nexora.domain.entities.assisgo import OperacionAsistenteAuditoria
 from nexora.domain.entities.intelligence import WhatIfScenarioRequest
 from nexora.domain.entities.tasks import MarginPolicyTable
 from nexora.domain.enums.domain_enums import (
     AssisGoToolPermission,
     CalendarEventType,
     StateChangeOrigin,
+    SyncRunStatus,
     TaskCategory,
     TaskPriority,
     TaskStatus,
 )
-from nexora.domain.exceptions.errors import DomainValidationError
+from nexora.domain.exceptions.errors import (
+    DomainValidationError,
+    SyncNetworkUncertainError,
+)
 
 _WEEKDAY_ES = (
     "lunes",
@@ -326,7 +337,11 @@ class AssisGoToolRegistry:
         simulation_service: SimulationService,
         manage_ics_subscriptions_uc: ManageIcsSubscriptionsUseCase,
         sync_ics_subscriptions_uc: SyncIcsSubscriptionsUseCase,
+        uow_factory: Callable[[], UnitOfWorkPort] | None = None,
     ) -> None:
+        self._uow_factory: Callable[[], UnitOfWorkPort] = (
+            uow_factory if uow_factory is not None else manage_activities_uc._uow_factory
+        )
         self._activities_uc = manage_activities_uc
         self._generate_plan_uc = generate_plan_uc
         self._reorganize_plan_uc = reorganize_plan_uc
@@ -915,7 +930,10 @@ class AssisGoToolRegistry:
             raise DomainValidationError(f"La herramienta {tool_name!r} no es una herramienta de escritura.")
         parsed = self.validate_arguments(tool_name, raw_args)
         params = parsed.model_dump()
-        now_utc = (reference_now.astimezone(UTC) if reference_now is not None else datetime.now(UTC))
+        tz = ZoneInfo(timezone_name)
+        now_local = reference_now.astimezone(tz) if reference_now is not None else datetime.now(tz)
+        anchor_date = now_local.date()
+        now_utc = now_local.astimezone(UTC)
         expires_at = now_utc + timedelta(minutes=OPERATION_TTL_MINUTES)
 
         preview = self._build_write_preview(
@@ -925,12 +943,26 @@ class AssisGoToolRegistry:
             timezone_name=timezone_name,
             reference_now=reference_now,
         )
+        preview["fingerprint_anchor_date"] = anchor_date.isoformat()
+        preview.update(
+            self._capture_precondition_metadata(
+                tool_name,
+                parsed,
+                timezone_name=timezone_name,
+            )
+        )
+
         fingerprint = self.compute_state_fingerprint(
             tool_name,
             params,
             daily_load=daily_load,
             timezone_name=timezone_name,
+            anchor_date=anchor_date,
         )
+        if not fingerprint.strip():
+            raise DomainValidationError(
+                f"No se pudo calcular huella anti-stale válida para {tool_name}."
+            )
         return PreparedWriteProposal(
             tool_name=tool_name,
             validated_params=params,
@@ -939,6 +971,76 @@ class AssisGoToolRegistry:
             expires_at=expires_at,
         )
 
+    @staticmethod
+    def _serialize_daily_load_for_fp(daily_load: DailyLoadSettingsSnapshot) -> dict[str, Any]:
+        return {
+            "max_daily_work_hours": daily_load.max_daily_work_hours,
+            "max_daily_sessions": daily_load.max_daily_sessions,
+            "min_session_minutes": daily_load.min_session_minutes,
+            "max_session_minutes": daily_load.max_session_minutes,
+            "break_between_sessions_minutes": daily_load.break_between_sessions_minutes,
+            "max_consecutive_sessions": daily_load.max_consecutive_sessions,
+            "reserved_free_buffer_minutes": daily_load.reserved_free_buffer_minutes,
+            "rest_days": list(daily_load.rest_days),
+            "preferred_study_windows": [list(w) for w in daily_load.preferred_study_windows],
+            "day_start_hhmm": daily_load.day_start_hhmm,
+            "day_end_hhmm": daily_load.day_end_hhmm,
+            "timezone_name": daily_load.timezone_name,
+            "include_external_sync": bool(daily_load.include_external_sync),
+        }
+
+    def _serialize_calendar_window_for_fp(
+        self,
+        start_d: date,
+        end_d: date,
+        daily_load: DailyLoadSettingsSnapshot,
+        *,
+        horario_id_override: int | None = None,
+    ) -> dict[str, Any]:
+        safe_end = max(start_d, min(end_d, start_d + timedelta(days=90)))
+        snap = self._query_calendar_uc.query_range(
+            start_d,
+            safe_end,
+            daily_load,
+            horario_id_override=horario_id_override,
+        )
+        occurrences_sig = [
+            (
+                o.tipo_evento.value,
+                o.source_event_id,
+                o.titulo,
+                o.effective_inicio_local.isoformat(),
+                o.effective_fin_local.isoformat(),
+                o.bloquea_disponibilidad,
+            )
+            for o in snap.occurrences
+            if not o.is_continuation_segment
+        ]
+        availability_sig = [
+            (
+                ds.fecha.isoformat(),
+                ds.policy.es_dia_descanso,
+                ds.policy.max_daily_work_hours,
+                ds.policy.max_daily_sessions,
+                ds.class_minutes,
+                ds.personal_blocking_minutes,
+                ds.ics_blocking_minutes,
+                ds.work_session_minutes,
+                ds.remaining_work_capacity_minutes,
+                [(fs.inicio_min, fs.fin_min, fs.usable_for_work) for fs in ds.free_slots],
+            )
+            for ds in snap.daily_summaries
+        ]
+        return {
+            "active_schedule": (
+                snap.active_schedule_id,
+                snap.active_schedule_name,
+                snap.active_schedule_status,
+            ),
+            "occurrences": occurrences_sig,
+            "availability": availability_sig,
+        }
+
     def compute_state_fingerprint(
         self,
         tool_name: str,
@@ -946,25 +1048,62 @@ class AssisGoToolRegistry:
         *,
         daily_load: DailyLoadSettingsSnapshot,
         timezone_name: str,
+        anchor_date: date | None = None,
     ) -> str:
-        """Calcula huella SHA-256 determinista del estado subyacente para proteccion anti-stale."""
+        """Calcula huella SHA-256 determinista del estado subyacente para las 11 herramientas de escritura."""
+        tz = ZoneInfo(timezone_name)
+        ref_day = anchor_date or datetime.now(tz).date()
+
         if tool_name == "prepare_create_activity":
             acts = self._activities_uc.list_activities()
+            subjects = self._activities_uc.list_subjects()
+            asig_id = params.get("asignatura_id")
+            asig_present = any(s.get("id") == asig_id for s in subjects) if asig_id is not None else None
             return _hash_fingerprint(
                 {
                     "tool": tool_name,
-                    "existing_names": sorted(
-                        (a.nombre.strip().lower(), a.fecha_entrega.isoformat()) for a in acts
+                    "asignatura_present": asig_present,
+                    "existing_activities": sorted(
+                        (
+                            a.id,
+                            a.nombre.strip().lower(),
+                            a.fecha_entrega.isoformat(),
+                            a.hora_entrega.isoformat() if a.hora_entrega else None,
+                            a.estado.value,
+                        )
+                        for a in acts
                     ),
                 }
             )
 
-        if tool_name in (
-            "prepare_edit_activity",
-            "prepare_complete_activity",
-            "prepare_development_plan",
-            "prepare_plan_reorganization",
-        ):
+        if tool_name in ("prepare_edit_activity", "prepare_complete_activity"):
+            act_id = int(params["activity_id"])
+            act = self._activities_uc.get_activity(act_id)
+            if act is None:
+                return _hash_fingerprint({"tool": tool_name, "activity_id": act_id, "exists": False})
+            plan_ver_id = act.plan.version_vigente_id if act.plan is not None else None
+            return _hash_fingerprint(
+                {
+                    "tool": tool_name,
+                    "activity_id": act.id,
+                    "asignatura_id": act.asignatura_id,
+                    "nombre": act.nombre,
+                    "estado": act.estado.value,
+                    "categoria": act.categoria.value,
+                    "prioridad": act.prioridad.value,
+                    "fecha_entrega": act.fecha_entrega.isoformat(),
+                    "hora_entrega": act.hora_entrega.isoformat() if act.hora_entrega else None,
+                    "tiempo_estimado_min": act.tiempo_estimado_min,
+                    "tiempo_registrado_min": act.tiempo_registrado_min,
+                    "duracion_sesion_preferida_min": act.duracion_sesion_preferida_min,
+                    "objetivos": act.objetivos,
+                    "notas": act.notas,
+                    "subtareas": [(st.id, st.titulo, st.completada) for st in act.subtareas],
+                    "plan_version_id": plan_ver_id,
+                }
+            )
+
+        if tool_name in ("prepare_development_plan", "prepare_plan_reorganization"):
             act_id = int(params["activity_id"])
             act = self._activities_uc.get_activity(act_id)
             if act is None:
@@ -975,9 +1114,19 @@ class AssisGoToolRegistry:
                 ver = self._activities_uc.get_plan_version(plan_ver_id)
                 if ver is not None:
                     journeys_sig = [
-                        (j.id, j.estado.value, j.tiempo_real_min, j.duracion_estimada_min)
+                        (
+                            j.id,
+                            j.estado.value,
+                            j.tiempo_real_min,
+                            j.duracion_estimada_min,
+                            j.fecha_sugerida.isoformat() if j.fecha_sugerida else None,
+                            sum(1 for ins in j.instrucciones if ins.completada),
+                            len(j.instrucciones),
+                        )
                         for j in ver.jornadas
                     ]
+            window_start = min(ref_day, act.fecha_entrega)
+            window_end = max(ref_day, act.fecha_entrega)
             return _hash_fingerprint(
                 {
                     "tool": tool_name,
@@ -991,24 +1140,25 @@ class AssisGoToolRegistry:
                     "tiempo_estimado_min": act.tiempo_estimado_min,
                     "tiempo_registrado_min": act.tiempo_registrado_min,
                     "objetivos": act.objetivos,
-                    "notas": act.notas,
                     "plan_version_id": plan_ver_id,
                     "journeys": journeys_sig,
+                    "daily_load": self._serialize_daily_load_for_fp(daily_load),
+                    "calendar_window": self._serialize_calendar_window_for_fp(
+                        window_start, window_end, daily_load
+                    ),
                 }
             )
 
         if tool_name == "prepare_create_reminder_event":
             start_dt = _parse_local_datetime(str(params["inicio"]), timezone_name)
             end_dt = _parse_local_datetime(str(params["fin"]), timezone_name)
-            snap = self._query_calendar_uc.query_range(start_dt.date(), end_dt.date(), daily_load)
             return _hash_fingerprint(
                 {
                     "tool": tool_name,
-                    "range_events": [
-                        (o.source_event_id, o.titulo, o.effective_inicio_local.isoformat(), o.effective_fin_local.isoformat())
-                        for o in snap.occurrences
-                        if not o.is_continuation_segment
-                    ],
+                    "daily_load": self._serialize_daily_load_for_fp(daily_load),
+                    "calendar_window": self._serialize_calendar_window_for_fp(
+                        start_dt.date(), end_dt.date(), daily_load
+                    ),
                 }
             )
 
@@ -1017,40 +1167,76 @@ class AssisGoToolRegistry:
             ev = self._calendar_events_uc.get_event(ev_id)
             if ev is None:
                 return _hash_fingerprint({"tool": tool_name, "event_id": ev_id, "exists": False})
-            return _hash_fingerprint(
-                {
-                    "tool": tool_name,
-                    "event_id": ev.id,
-                    "titulo": ev.titulo,
-                    "tipo": ev.tipo_evento.value,
-                    "inicio_utc": ev.inicio_utc.isoformat(),
-                    "fin_utc": ev.fin_utc.isoformat(),
-                    "descripcion": ev.descripcion,
-                    "ubicacion": ev.ubicacion_texto,
-                    "bloquea": ev.bloquea_disponibilidad,
-                    "rrule": ev.recurrencia_rrule,
-                    "exdates": [d.isoformat() for d in ev.exdates],
-                }
-            )
+            payload: dict[str, Any] = {
+                "tool": tool_name,
+                "event_id": ev.id,
+                "titulo": ev.titulo,
+                "tipo": ev.tipo_evento.value,
+                "inicio_utc": ev.inicio_utc.isoformat(),
+                "fin_utc": ev.fin_utc.isoformat(),
+                "descripcion": ev.descripcion,
+                "ubicacion": ev.ubicacion_texto,
+                "todo_el_dia": ev.todo_el_dia,
+                "bloquea": ev.bloquea_disponibilidad,
+                "rrule": ev.recurrencia_rrule,
+                "exdates": [d.isoformat() for d in ev.exdates],
+                "color_hex": ev.color_hex,
+            }
+            if tool_name == "prepare_session_reschedule":
+                orig_d = _parse_iso_date(str(params["original_date"]))
+                new_s = _parse_local_datetime(str(params["new_inicio"]), timezone_name)
+                new_e = _parse_local_datetime(str(params["new_fin"]), timezone_name)
+                payload["daily_load"] = self._serialize_daily_load_for_fp(daily_load)
+                payload["calendar_window"] = self._serialize_calendar_window_for_fp(
+                    min(orig_d, new_s.date()),
+                    max(orig_d, new_e.date()),
+                    daily_load,
+                )
+            elif tool_name == "prepare_edit_event" and (params.get("inicio") or params.get("fin")):
+                cur_s = ev.inicio_utc.astimezone(tz)
+                cur_e = ev.fin_utc.astimezone(tz)
+                new_s = _parse_local_datetime(str(params["inicio"]), timezone_name) if params.get("inicio") else cur_s
+                new_e = _parse_local_datetime(str(params["fin"]), timezone_name) if params.get("fin") else cur_e
+                payload["daily_load"] = self._serialize_daily_load_for_fp(daily_load)
+                payload["calendar_window"] = self._serialize_calendar_window_for_fp(
+                    min(cur_s.date(), new_s.date()),
+                    max(cur_e.date(), new_e.date()),
+                    daily_load,
+                )
+            return _hash_fingerprint(payload)
 
         if tool_name == "prepare_schedule_simulation":
             scenario = str(params["scenario_type"])
-            state: dict[str, Any] = {"tool": tool_name, "scenario_type": scenario}
+            state: dict[str, Any] = {
+                "tool": tool_name,
+                "scenario_type": scenario,
+                "daily_load": self._serialize_daily_load_for_fp(daily_load),
+            }
+            window_end = ref_day + timedelta(days=14)
             if params.get("activity_id"):
                 act = self._activities_uc.get_activity(int(params["activity_id"]))
-                state["activity"] = (
-                    (act.id, act.fecha_entrega.isoformat(), act.estado.value)
-                    if act is not None
-                    else None
-                )
-            today = datetime.now(ZoneInfo(timezone_name)).date()
-            snap = self._query_calendar_uc.query_range(
-                today,
-                today + timedelta(days=7),
+                if act is not None:
+                    state["activity"] = (
+                        act.id,
+                        act.nombre,
+                        act.fecha_entrega.isoformat(),
+                        act.estado.value,
+                        act.tiempo_estimado_min,
+                        act.plan.version_vigente_id if act.plan else None,
+                    )
+                    window_end = max(window_end, act.fecha_entrega)
+                else:
+                    state["activity"] = None
+            if params.get("new_deadline"):
+                window_end = max(window_end, _parse_iso_date(str(params["new_deadline"])))
+            if params.get("hypothetical_deadline"):
+                window_end = max(window_end, _parse_iso_date(str(params["hypothetical_deadline"])))
+            state["calendar_window"] = self._serialize_calendar_window_for_fp(
+                ref_day,
+                window_end,
                 daily_load,
                 horario_id_override=params.get("horario_id"),
             )
-            state["active_schedule"] = (snap.active_schedule_id, snap.active_schedule_name)
             return _hash_fingerprint(state)
 
         if tool_name == "prepare_calendar_sync":
@@ -1058,17 +1244,750 @@ class AssisGoToolRegistry:
             target_id = params.get("subscription_id")
             if target_id is not None:
                 subs = [s for s in subs if s.id == int(target_id)]
+            target_prefixes = tuple(f"icsurl:{s.id}:" for s in subs if s.id is not None)
+            ext_events = [
+                serialize_external_event_for_fingerprint(ev)
+                for ev in self._calendar_events_uc.list_events()
+                if ev.tipo_evento == CalendarEventType.EXTERNO_SYNC
+                and (
+                    not target_prefixes
+                    or any((ev.external_uid or "").startswith(pfx) for pfx in target_prefixes)
+                )
+            ]
+            ext_events.sort(
+                key=lambda item: (
+                    str(item["external_uid"]),
+                    str(item["inicio_utc"]),
+                    str(item["fin_utc"]),
+                    str(item["recurrence_instance_date"] or ""),
+                    str(item["titulo"]),
+                )
+            )
             return _hash_fingerprint(
                 {
                     "tool": tool_name,
-                    "subs": [
-                        (s.id, s.habilitada, s.estado.value, s.etag_http, s.last_sync_at.isoformat() if s.last_sync_at else None)
-                        for s in subs
-                    ],
+                    "subs": [serialize_subscription_for_fingerprint(s) for s in subs],
+                    "external_sync_events": ext_events,
                 }
             )
 
         return _hash_fingerprint({"tool": tool_name, "params": params})
+
+    def _capture_precondition_metadata(
+        self,
+        tool_name: str,
+        parsed: BaseModel,
+        *,
+        timezone_name: str,
+    ) -> dict[str, Any]:
+        """Captura instantaneas previas completas para las 11 herramientas de escritura (Auditoria 5 R3 H-01)."""
+        _ = timezone_name
+        if tool_name == "prepare_create_activity":
+            acts = self._activities_uc.list_activities()
+            return {"_audit_pre_activity_ids": [a.id for a in acts if a.id is not None]}
+
+        if tool_name == "prepare_edit_activity":
+            assert isinstance(parsed, PrepareEditActivityArgs)
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            if act is None:
+                return {}
+            return {
+                "_audit_pre_activity_state": {
+                    "nombre": act.nombre,
+                    "fecha_entrega": act.fecha_entrega.isoformat(),
+                    "hora_entrega": act.hora_entrega.strftime("%H:%M") if act.hora_entrega else None,
+                    "categoria": act.categoria.value,
+                    "prioridad": act.prioridad.value,
+                    "tiempo_estimado_min": act.tiempo_estimado_min,
+                    "objetivos": act.objetivos,
+                    "notas": act.notas,
+                    "estado": act.estado.value,
+                }
+            }
+
+        if tool_name == "prepare_complete_activity":
+            assert isinstance(parsed, PrepareCompleteActivityArgs)
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            if act is None:
+                return {}
+            return {"_audit_pre_activity_status": act.estado.value}
+
+        if tool_name == "prepare_create_reminder_event":
+            evs = self._calendar_events_uc.list_events()
+            return {"_audit_pre_event_ids": [ev.id for ev in evs if ev.id is not None]}
+
+        if tool_name == "prepare_edit_event":
+            assert isinstance(parsed, PrepareEditEventArgs)
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return {}
+            return {
+                "_audit_pre_event_state": {
+                    "titulo": ev.titulo,
+                    "inicio_utc": ev.inicio_utc.isoformat(),
+                    "fin_utc": ev.fin_utc.isoformat(),
+                    "descripcion": ev.descripcion,
+                    "ubicacion_texto": ev.ubicacion_texto,
+                    "bloquea_disponibilidad": ev.bloquea_disponibilidad,
+                }
+            }
+
+        if tool_name == "prepare_delete_event":
+            assert isinstance(parsed, PrepareDeleteEventArgs)
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return {"_audit_pre_event_exists": False}
+            return {
+                "_audit_pre_event_exists": True,
+                "_audit_pre_event_title": ev.titulo,
+                "_audit_pre_event_inicio_utc": ev.inicio_utc.isoformat(),
+            }
+
+        if tool_name in ("prepare_development_plan", "prepare_plan_reorganization"):
+            assert isinstance(parsed, (PrepareDevelopmentPlanArgs, PreparePlanReorganizationArgs))
+            act_id = int(parsed.activity_id)
+            act = self._activities_uc.get_activity(act_id)
+            ver_id = act.plan.version_vigente_id if act and act.plan else None
+            ver = self._activities_uc.get_plan_version(ver_id) if ver_id is not None else None
+            return {
+                "_audit_pre_plan_version_id": ver_id,
+                "_audit_pre_plan_version_number": ver.numero_version if ver else 0,
+            }
+
+        if tool_name == "prepare_schedule_simulation":
+            assert isinstance(parsed, PrepareScheduleSimulationArgs)
+            if parsed.scenario_type == "insert_hypothetical_activity":
+                acts = self._activities_uc.list_activities()
+                return {"_audit_pre_activity_ids": [a.id for a in acts if a.id is not None]}
+            if parsed.scenario_type == "move_deadline" and parsed.activity_id is not None:
+                act = self._activities_uc.get_activity(parsed.activity_id)
+                ver_id = act.plan.version_vigente_id if act and act.plan else None
+                return {
+                    "_audit_pre_deadline": act.fecha_entrega.isoformat() if act else None,
+                    "_audit_pre_plan_version_id": ver_id,
+                }
+            if parsed.scenario_type == "swap_group" and parsed.horario_id is not None:
+                with self._uow_factory() as uow:
+                    sched = uow.schedule_repo.get_schedule(parsed.horario_id)
+                    ver = (
+                        uow.schedule_repo.get_version_detailed(sched.version_activa_id)
+                        if sched and sched.version_activa_id is not None
+                        else None
+                    )
+                    return {
+                        "_audit_pre_schedule_version_id": (
+                            sched.version_activa_id if sched else None
+                        ),
+                        "_audit_pre_schedule_group_ids": (
+                            [g.grupo_id for g in ver.grupos] if ver else []
+                        ),
+                    }
+            return {}
+
+        if tool_name == "prepare_calendar_sync":
+            assert isinstance(parsed, PrepareCalendarSyncArgs)
+            subs = [s for s in self._sync_subs_uc.list_subscriptions() if s.habilitada]
+            if parsed.subscription_id is not None:
+                subs = [s for s in subs if s.id == parsed.subscription_id]
+            pre_run_ids: dict[str, list[int]] = {}
+            pre_sub_fps: dict[str, str] = {}
+            target_ids: list[int] = []
+            with self._uow_factory() as uow:
+                for s in subs:
+                    if s.id is not None:
+                        target_ids.append(s.id)
+                        runs = uow.sync_repo.list_sync_runs(conexion_id=s.id, limit=50)
+                        pre_run_ids[str(s.id)] = [r.id for r in runs if r.id is not None]
+                        pre_sub_fps[str(s.id)] = compute_single_subscription_fingerprint(uow, s.id)
+            return {
+                "_audit_is_batch_sync": parsed.subscription_id is None,
+                "_audit_target_subscription_ids": target_ids,
+                "_audit_pre_sub_fingerprints": pre_sub_fps,
+                "_audit_pre_sync_timestamps": {
+                    str(s.id): (s.last_sync_at.isoformat() if s.last_sync_at else None)
+                    for s in subs
+                    if s.id is not None
+                },
+                "_audit_pre_sync_run_ids": pre_run_ids,
+            }
+
+        if tool_name == "prepare_session_reschedule":
+            assert isinstance(parsed, PrepareSessionRescheduleArgs)
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return {}
+            return {
+                "_audit_pre_exdates": [d.isoformat() for d in ev.exdates],
+                "_audit_pre_inicio_utc": ev.inicio_utc.isoformat(),
+                "_audit_pre_fin_utc": ev.fin_utc.isoformat(),
+                "_audit_has_rrule": bool(ev.recurrencia_rrule),
+            }
+
+        return {}
+
+    def _is_domain_unmodified_for_tool(
+        self,
+        tool_name: str,
+        parsed: BaseModel,
+        preview: dict[str, Any],
+        timezone_name: str,
+    ) -> bool:
+        """Determina si el dominio conserva exactamente el estado previo (sin cambios ni externos)."""
+        if tool_name == "prepare_create_activity":
+            assert isinstance(parsed, PrepareCreateActivityArgs)
+            if "_audit_pre_activity_ids" not in preview:
+                return False
+            pre_ids = set(preview.get("_audit_pre_activity_ids") or ())
+            due_d = _parse_iso_date(parsed.fecha_entrega)
+            due_t = _parse_hhmm(parsed.hora_entrega)
+            matches = [
+                a
+                for a in self._activities_uc.list_activities()
+                if a.id is not None
+                and a.id not in pre_ids
+                and a.nombre.strip() == parsed.nombre.strip()
+                and a.fecha_entrega == due_d
+                and a.hora_entrega == due_t
+            ]
+            return len(matches) == 0
+
+        if tool_name == "prepare_edit_activity":
+            assert isinstance(parsed, PrepareEditActivityArgs)
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            pre = preview.get("_audit_pre_activity_state")
+            if act is None or not isinstance(pre, dict):
+                return False
+            cur_matches_proposal = True
+            has_check = False
+            if parsed.nombre is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.nombre.strip() == parsed.nombre.strip()
+                )
+            if parsed.fecha_entrega is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.fecha_entrega == _parse_iso_date(parsed.fecha_entrega)
+                )
+            if parsed.hora_entrega is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.hora_entrega == _parse_hhmm(parsed.hora_entrega)
+                )
+            if parsed.categoria is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.categoria.value == parsed.categoria
+                )
+            if parsed.prioridad is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.prioridad.value == parsed.prioridad
+                )
+            if parsed.tiempo_estimado_min is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.tiempo_estimado_min == parsed.tiempo_estimado_min
+                )
+            if parsed.objetivos is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (
+                    act.objetivos == parsed.objetivos
+                )
+            if parsed.notas is not None:
+                has_check = True
+                cur_matches_proposal = cur_matches_proposal and (act.notas == parsed.notas)
+            return has_check and not cur_matches_proposal
+
+        if tool_name == "prepare_complete_activity":
+            assert isinstance(parsed, PrepareCompleteActivityArgs)
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            return act is not None and act.estado != TaskStatus.COMPLETED
+
+        if tool_name == "prepare_create_reminder_event":
+            assert isinstance(parsed, PrepareCreateReminderEventArgs)
+            if "_audit_pre_event_ids" not in preview:
+                return False
+            pre_ev_ids = set(preview.get("_audit_pre_event_ids") or ())
+            start_utc = _parse_local_datetime(parsed.inicio, timezone_name).astimezone(UTC)
+            end_utc = _parse_local_datetime(parsed.fin, timezone_name).astimezone(UTC)
+            matches_ev = [
+                ev
+                for ev in self._calendar_events_uc.list_events()
+                if ev.id is not None
+                and ev.id not in pre_ev_ids
+                and ev.titulo.strip() == parsed.titulo.strip()
+                and ev.inicio_utc == start_utc
+                and ev.fin_utc == end_utc
+            ]
+            return len(matches_ev) == 0
+
+        if tool_name == "prepare_edit_event":
+            assert isinstance(parsed, PrepareEditEventArgs)
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None or not isinstance(preview.get("_audit_pre_event_state"), dict):
+                return False
+            cur_matches = True
+            has_check = False
+            if parsed.titulo is not None:
+                has_check = True
+                cur_matches = cur_matches and (ev.titulo.strip() == parsed.titulo.strip())
+            if parsed.inicio is not None:
+                has_check = True
+                cur_matches = cur_matches and (
+                    ev.inicio_utc == _parse_local_datetime(parsed.inicio, timezone_name).astimezone(UTC)
+                )
+            if parsed.fin is not None:
+                has_check = True
+                cur_matches = cur_matches and (
+                    ev.fin_utc == _parse_local_datetime(parsed.fin, timezone_name).astimezone(UTC)
+                )
+            if parsed.descripcion is not None:
+                has_check = True
+                cur_matches = cur_matches and (ev.descripcion == parsed.descripcion)
+            if parsed.ubicacion is not None:
+                has_check = True
+                cur_matches = cur_matches and (ev.ubicacion_texto == parsed.ubicacion)
+            if parsed.bloquea_disponibilidad is not None:
+                has_check = True
+                cur_matches = cur_matches and (
+                    ev.bloquea_disponibilidad == parsed.bloquea_disponibilidad
+                )
+            return has_check and not cur_matches
+
+        if tool_name == "prepare_delete_event":
+            assert isinstance(parsed, PrepareDeleteEventArgs)
+            return self._calendar_events_uc.get_event(parsed.event_id) is not None
+
+        if tool_name in ("prepare_development_plan", "prepare_plan_reorganization"):
+            assert isinstance(parsed, (PrepareDevelopmentPlanArgs, PreparePlanReorganizationArgs))
+            act_id = int(parsed.activity_id)
+            act = self._activities_uc.get_activity(act_id)
+            if "_audit_pre_plan_version_id" not in preview:
+                return False
+            cur_ver_id = act.plan.version_vigente_id if act and act.plan else None
+            return cur_ver_id == preview.get("_audit_pre_plan_version_id")
+
+        if tool_name == "prepare_schedule_simulation":
+            assert isinstance(parsed, PrepareScheduleSimulationArgs)
+            if parsed.scenario_type == "move_deadline" and parsed.activity_id and parsed.new_deadline:
+                act = self._activities_uc.get_activity(parsed.activity_id)
+                return act is not None and act.fecha_entrega != _parse_iso_date(parsed.new_deadline)
+            if parsed.scenario_type == "insert_hypothetical_activity":
+                if "_audit_pre_activity_ids" not in preview:
+                    return False
+                pre_ids = set(preview.get("_audit_pre_activity_ids") or ())
+                return not any(
+                    a.id is not None
+                    and a.id not in pre_ids
+                    and a.nombre.strip() == parsed.hypothetical_name.strip()
+                    for a in self._activities_uc.list_activities()
+                )
+            if parsed.scenario_type == "swap_group" and parsed.horario_id is not None:
+                with self._uow_factory() as uow:
+                    sched = uow.schedule_repo.get_schedule(parsed.horario_id)
+                    return (
+                        sched is not None
+                        and sched.version_activa_id
+                        == preview.get("_audit_pre_schedule_version_id")
+                    )
+            return False
+
+        if tool_name == "prepare_calendar_sync":
+            pre_ts_map = preview.get("_audit_pre_sync_timestamps")
+            if not isinstance(pre_ts_map, dict) or not pre_ts_map:
+                return False
+            by_id = {
+                str(s.id): s for s in self._sync_subs_uc.list_subscriptions() if s.id is not None
+            }
+            for sid_str, old_iso in pre_ts_map.items():
+                sub = by_id.get(sid_str)
+                cur_iso = (
+                    sub.last_sync_at.astimezone(UTC).isoformat()
+                    if sub is not None and sub.last_sync_at is not None
+                    else None
+                )
+                if cur_iso != old_iso:
+                    return False
+            return True
+
+        if tool_name == "prepare_session_reschedule":
+            assert isinstance(parsed, PrepareSessionRescheduleArgs)
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return False
+            if preview.get("_audit_has_rrule"):
+                return _parse_iso_date(parsed.original_date) not in ev.exdates
+            return (
+                ev.inicio_utc.isoformat() == preview.get("_audit_pre_inicio_utc")
+                and ev.fin_utc.isoformat() == preview.get("_audit_pre_fin_utc")
+            )
+
+        return False
+
+    def verify_write_postcondition(
+        self,
+        tool_name: str,
+        params: dict[str, Any],
+        *,
+        operation_id: int | None = None,
+        idempotency_key: str | None = None,
+        preview: dict[str, Any],
+        claimed_at_utc: datetime | None,
+        timezone_name: str,
+    ) -> tuple[bool | None, str]:
+        """Verifica de forma inequivoca la ejecucion de ESTA operacion concreta (Auditoria 5 R3 H-01).
+
+        Exige obligatoriamente correlacion transaccional persistida en `operaciones_asistente_auditoria`
+        vinculada a `operation_id` (+ `idempotency_key`) Y verificacion de pre/postcondicion sobre
+        la entidad exacta. Ningun cambio externo equivalente puede satisfacer la recuperacion.
+
+        Retorna:
+        - `(True, motivo)`: recibo transaccional valido + postcondicion verificada para ESTA operacion.
+        - `(False, motivo)`: sin recibo y dominio sin cambios respecto al estado previo (no aplicada).
+        - `(None, motivo)`: sin recibo inequivoco o estado ambiguo/modificado externamente -> FAILED incierto.
+        """
+        _ = claimed_at_utc
+        parsed = self.validate_arguments(tool_name, params)
+
+        receipt: OperacionAsistenteAuditoria | None = None
+        if operation_id is not None:
+            with self._uow_factory() as uow:
+                receipt = uow.assisgo_repo.get_execution_audit(operation_id)
+
+        if receipt is None:
+            if self._is_domain_unmodified_for_tool(tool_name, parsed, preview, timezone_name):
+                return (
+                    False,
+                    "Sin registro transaccional de auditoría para esta operación y el dominio conserva su estado previo.",
+                )
+            return (
+                None,
+                "No existe registro transaccional de auditoría para esta operación; "
+                "cualquier coincidencia en el dominio puede provenir de un actor externo o de un estado previo.",
+            )
+
+        if receipt.tool_name != tool_name:
+            return (
+                None,
+                f"El registro de auditoría pertenece a '{receipt.tool_name}', no a '{tool_name}'.",
+            )
+        clean_idem = (idempotency_key or "").strip()
+        if clean_idem and receipt.idempotency_key != clean_idem:
+            return (
+                None,
+                "La clave de idempotencia del registro de auditoría no coincide con la operación.",
+            )
+
+        pre_state = receipt.pre_state or {}
+        post_state = receipt.post_state or {}
+
+        if tool_name == "prepare_create_activity":
+            assert isinstance(parsed, PrepareCreateActivityArgs)
+            created_id = receipt.entidad_id
+            pre_ids = set(pre_state.get("_audit_pre_activity_ids") or preview.get("_audit_pre_activity_ids") or ())
+            if created_id is None or created_id in pre_ids:
+                return None, "El recibo de creación no identifica una nueva actividad válida."
+            act = self._activities_uc.get_activity(created_id)
+            if act is not None and act.nombre.strip() == parsed.nombre.strip():
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma creación de actividad #{act.id} («{act.nombre}»).",
+                )
+            return None, f"La actividad auditada #{created_id} no coincide con el estado actual."
+
+        if tool_name == "prepare_edit_activity":
+            assert isinstance(parsed, PrepareEditActivityArgs)
+            if receipt.entidad_id != parsed.activity_id:
+                return None, "El recibo de edición no corresponde a la actividad objetivo."
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            if act is None:
+                return None, f"La actividad auditada #{parsed.activity_id} ya no existe."
+            pre_act = pre_state.get("_audit_pre_activity_state") or preview.get("_audit_pre_activity_state")
+            if not isinstance(pre_act, dict):
+                return None, "Sin estado previo registrado para verificar la transición de edición."
+            checks: list[bool] = []
+            if parsed.nombre is not None:
+                checks.append(act.nombre.strip() == parsed.nombre.strip())
+            if parsed.fecha_entrega is not None:
+                checks.append(act.fecha_entrega == _parse_iso_date(parsed.fecha_entrega))
+            if parsed.hora_entrega is not None:
+                checks.append(act.hora_entrega == _parse_hhmm(parsed.hora_entrega))
+            if parsed.categoria is not None:
+                checks.append(act.categoria.value == parsed.categoria)
+            if parsed.prioridad is not None:
+                checks.append(act.prioridad.value == parsed.prioridad)
+            if parsed.tiempo_estimado_min is not None:
+                checks.append(act.tiempo_estimado_min == parsed.tiempo_estimado_min)
+            if parsed.objetivos is not None:
+                checks.append(act.objetivos == parsed.objetivos)
+            if parsed.notas is not None:
+                checks.append(act.notas == parsed.notas)
+            if checks and all(checks):
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma edición de actividad #{act.id}.",
+                )
+            return None, f"Estado actual de actividad #{act.id} diverge del recibo transaccional."
+
+        if tool_name == "prepare_complete_activity":
+            assert isinstance(parsed, PrepareCompleteActivityArgs)
+            if receipt.entidad_id != parsed.activity_id:
+                return None, "El recibo de finalización no corresponde a la actividad objetivo."
+            pre_status = pre_state.get("_audit_pre_activity_status") or preview.get(
+                "_audit_pre_activity_status"
+            )
+            if not pre_status or pre_status == TaskStatus.COMPLETED.value:
+                return (
+                    None,
+                    "No se demuestra que la actividad estuviera en un estado distinto de Finalizado antes de esta operación.",
+                )
+            act = self._activities_uc.get_activity(parsed.activity_id)
+            if act is not None and act.estado == TaskStatus.COMPLETED:
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma transición {pre_status} -> {act.estado.value} en actividad #{act.id}.",
+                )
+            return None, f"La actividad #{parsed.activity_id} no se encuentra en estado Finalizado."
+
+        if tool_name == "prepare_create_reminder_event":
+            assert isinstance(parsed, PrepareCreateReminderEventArgs)
+            ev_id = receipt.entidad_id
+            pre_ev_ids = set(pre_state.get("_audit_pre_event_ids") or preview.get("_audit_pre_event_ids") or ())
+            if ev_id is None or ev_id in pre_ev_ids:
+                return None, "El recibo no identifica un nuevo evento creado."
+            ev = self._calendar_events_uc.get_event(ev_id)
+            if ev is not None and ev.titulo.strip() == parsed.titulo.strip():
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma creación de evento #{ev.id} («{ev.titulo}»).",
+                )
+            return None, f"El evento auditado #{ev_id} no coincide con el estado actual."
+
+        if tool_name == "prepare_edit_event":
+            assert isinstance(parsed, PrepareEditEventArgs)
+            if receipt.entidad_id != parsed.event_id:
+                return None, "El recibo de edición no corresponde al evento objetivo."
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return None, f"El evento auditado #{parsed.event_id} ya no existe."
+            pre_ev = pre_state.get("_audit_pre_event_state") or preview.get("_audit_pre_event_state")
+            if not isinstance(pre_ev, dict):
+                return None, "Sin estado previo registrado para verificar la edición del evento."
+            ev_checks: list[bool] = []
+            if parsed.titulo is not None:
+                ev_checks.append(ev.titulo.strip() == parsed.titulo.strip())
+            if parsed.inicio is not None:
+                ev_checks.append(
+                    ev.inicio_utc == _parse_local_datetime(parsed.inicio, timezone_name).astimezone(UTC)
+                )
+            if parsed.fin is not None:
+                ev_checks.append(
+                    ev.fin_utc == _parse_local_datetime(parsed.fin, timezone_name).astimezone(UTC)
+                )
+            if parsed.descripcion is not None:
+                ev_checks.append(ev.descripcion == parsed.descripcion)
+            if parsed.ubicacion is not None:
+                ev_checks.append(ev.ubicacion_texto == parsed.ubicacion)
+            if parsed.bloquea_disponibilidad is not None:
+                ev_checks.append(ev.bloquea_disponibilidad == parsed.bloquea_disponibilidad)
+            if ev_checks and all(ev_checks):
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma edición del evento #{ev.id}.",
+                )
+            return None, f"Estado actual del evento #{ev.id} diverge del recibo transaccional."
+
+        if tool_name == "prepare_delete_event":
+            assert isinstance(parsed, PrepareDeleteEventArgs)
+            if receipt.entidad_id != parsed.event_id:
+                return None, "El recibo de eliminación no corresponde al evento objetivo."
+            existed_before = pre_state.get("_audit_pre_event_exists", preview.get("_audit_pre_event_exists"))
+            if existed_before is not True:
+                return None, "No consta existencia previa del evento antes de la operación."
+            if self._calendar_events_uc.get_event(parsed.event_id) is None:
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma eliminación del evento #{parsed.event_id}.",
+                )
+            return None, f"El evento #{parsed.event_id} sigue existiendo pese al recibo."
+
+        if tool_name in ("prepare_development_plan", "prepare_plan_reorganization"):
+            act_id = int(params["activity_id"])
+            audited_ver_id = receipt.entidad_id or post_state.get("version_id")
+            pre_ver_id = pre_state.get("_audit_pre_plan_version_id", preview.get("_audit_pre_plan_version_id"))
+            pre_ver_num = int(
+                pre_state.get(
+                    "_audit_pre_plan_version_number",
+                    preview.get("_audit_pre_plan_version_number") or 0,
+                )
+            )
+            if not isinstance(audited_ver_id, int) or audited_ver_id == pre_ver_id:
+                return None, "El recibo no identifica una nueva versión de plan distinta de la previa."
+            ver = self._activities_uc.get_plan_version(audited_ver_id)
+            act = self._activities_uc.get_activity(act_id)
+            if (
+                ver is not None
+                and act is not None
+                and act.plan is not None
+                and ver.numero_version > pre_ver_num
+            ):
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma creación de plan v{ver.numero_version} (#{ver.id}).",
+                )
+            return None, "La versión de plan auditada no se encuentra consistente en SQLite."
+
+        if tool_name == "prepare_schedule_simulation":
+            assert isinstance(parsed, PrepareScheduleSimulationArgs)
+            if parsed.scenario_type == "insert_hypothetical_activity":
+                new_id = receipt.entidad_id
+                pre_ids = set(pre_state.get("_audit_pre_activity_ids") or preview.get("_audit_pre_activity_ids") or ())
+                if new_id is not None and new_id not in pre_ids and self._activities_uc.get_activity(new_id) is not None:
+                    return (
+                        True,
+                        f"Recibo transaccional #{receipt.id} confirma inserción de actividad #{new_id}.",
+                    )
+                return None, "La actividad hipotética auditada no coincide en SQLite."
+            if parsed.scenario_type == "move_deadline" and parsed.activity_id and parsed.new_deadline:
+                act = self._activities_uc.get_activity(parsed.activity_id)
+                if (
+                    receipt.entidad_id == parsed.activity_id
+                    and act is not None
+                    and act.fecha_entrega == _parse_iso_date(parsed.new_deadline)
+                ):
+                    return (
+                        True,
+                        f"Recibo transaccional #{receipt.id} confirma cambio de fecha límite a {parsed.new_deadline}.",
+                    )
+                return None, "La fecha de entrega auditada no coincide con el estado actual."
+            if parsed.scenario_type == "swap_group" and parsed.horario_id is not None:
+                pre_sv = pre_state.get(
+                    "_audit_pre_schedule_version_id",
+                    preview.get("_audit_pre_schedule_version_id"),
+                )
+                post_sv = post_state.get("schedule_version_id")
+                with self._uow_factory() as uow:
+                    sched = uow.schedule_repo.get_schedule(parsed.horario_id)
+                if (
+                    sched is not None
+                    and isinstance(post_sv, int)
+                    and post_sv != pre_sv
+                    and uow.schedule_repo is not None
+                ):
+                    return (
+                        True,
+                        f"Recibo transaccional #{receipt.id} confirma cambio de grupo en horario #{parsed.horario_id} (versión #{post_sv}).",
+                    )
+                return None, "La versión de horario auditada tras swap_group no es verificable."
+            return None, "Tipo de simulación no verificable."
+
+        if tool_name == "prepare_calendar_sync":
+            assert isinstance(parsed, PrepareCalendarSyncArgs)
+            if operation_id is None:
+                return None, "Falta operation_id para verificar correlación de sincronización."
+            audited_run_ids = set(
+                int(rid) for rid in (post_state.get("sync_run_ids") or ()) if rid is not None
+            )
+            with self._uow_factory() as uow:
+                op_runs = uow.sync_repo.list_sync_runs_by_operation(operation_id)
+            if any(
+                r.estado
+                not in (SyncRunStatus.SUCCESS, SyncRunStatus.NOT_MODIFIED, SyncRunStatus.PARTIAL)
+                for r in op_runs
+            ):
+                return (
+                    None,
+                    "Existen corridas Sync pendientes o fallidas vinculadas a esta operación.",
+                )
+            valid_runs = [
+                r
+                for r in op_runs
+                if r.id is not None
+                and r.estado
+                in (SyncRunStatus.SUCCESS, SyncRunStatus.NOT_MODIFIED, SyncRunStatus.PARTIAL)
+                and (not audited_run_ids or r.id in audited_run_ids)
+            ]
+            if parsed.subscription_id is None:
+                raw_targets: Any = None
+                if "_audit_target_subscription_ids" in pre_state:
+                    raw_targets = pre_state["_audit_target_subscription_ids"]
+                elif "_audit_target_subscription_ids" in preview:
+                    raw_targets = preview["_audit_target_subscription_ids"]
+                elif "target_subscription_ids" in post_state:
+                    raw_targets = post_state["target_subscription_ids"]
+
+                if not isinstance(raw_targets, list):
+                    return None, "Faltan metadatos válidos de suscripciones objetivo del lote."
+                target_sub_ids: list[int] = []
+                for item in raw_targets:
+                    if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+                        return None, "Metadatos corruptos en suscripciones objetivo del lote."
+                    target_sub_ids.append(item)
+
+                if not target_sub_ids:
+                    if (
+                        not op_runs
+                        and post_state.get("batch") is True
+                        and post_state.get("subscription_ids") == []
+                        and post_state.get("sync_run_ids") == []
+                    ):
+                        return (
+                            True,
+                            f"Recibo transaccional #{receipt.id} confirma lote vacío de sincronización.",
+                        )
+                    return None, "Estado incoherente para lote vacío de sincronización."
+                covered_subs: set[int] = set()
+                for r in valid_runs:
+                    if clean_idem:
+                        expected_k = derive_batch_subscription_idempotency_key(
+                            clean_idem, r.conexion_id
+                        )
+                        if r.idempotency_key != expected_k:
+                            continue
+                    covered_subs.add(r.conexion_id)
+                if not all(sid in covered_subs for sid in target_sub_ids):
+                    return (
+                        None,
+                        f"Lote incompleto: {len(covered_subs)}/{len(target_sub_ids)} suscripciones verificadas.",
+                    )
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma lote completo ({len(target_sub_ids)}/{len(target_sub_ids)} suscripciones).",
+                )
+            if valid_runs:
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma {len(valid_runs)} corrida(s) Sync vinculadas a la operación #{operation_id}.",
+                )
+            return None, "No existen corridas Sync exitosas vinculadas a esta operación."
+
+        if tool_name == "prepare_session_reschedule":
+            assert isinstance(parsed, PrepareSessionRescheduleArgs)
+            if receipt.entidad_id != parsed.event_id:
+                return None, "El recibo de reprogramación no corresponde al evento objetivo."
+            ev = self._calendar_events_uc.get_event(parsed.event_id)
+            if ev is None:
+                return None, f"El evento #{parsed.event_id} no existe."
+            orig_d = _parse_iso_date(parsed.original_date)
+            new_s_utc = _parse_local_datetime(parsed.new_inicio, timezone_name).astimezone(UTC)
+            new_e_utc = _parse_local_datetime(parsed.new_fin, timezone_name).astimezone(UTC)
+            has_rrule = pre_state.get("_audit_has_rrule", preview.get("_audit_has_rrule"))
+            if has_rrule:
+                if orig_d in ev.exdates:
+                    return (
+                        True,
+                        f"Recibo transaccional #{receipt.id} confirma reprogramación de ocurrencia {orig_d.isoformat()}.",
+                    )
+                return None, f"La fecha {orig_d.isoformat()} no figura en exdates."
+            if ev.inicio_utc == new_s_utc and ev.fin_utc == new_e_utc:
+                return (
+                    True,
+                    f"Recibo transaccional #{receipt.id} confirma reprogramación del evento #{ev.id}.",
+                )
+            return None, f"El evento #{ev.id} no refleja el nuevo horario auditado."
+
+        return None, f"Sin verificador de postcondición para {tool_name}."
 
     def _build_write_preview(
         self,
@@ -1314,6 +2233,37 @@ class AssisGoToolRegistry:
     # EJECUCIÓN CONFIRMADA DE ESCRITURAS (SOLO DESDE ConfirmAssistantOpUseCase)
     # =====================================================================
 
+    def _record_audit_receipt(
+        self,
+        *,
+        operation_id: int | None,
+        idempotency_key: str | None,
+        tool_name: str,
+        entidad_tipo: str,
+        entidad_id: int | None,
+        pre_state: dict[str, Any],
+        post_state: dict[str, Any],
+    ) -> None:
+        if operation_id is None:
+            return
+        idem = (idempotency_key or f"op_{operation_id}").strip()[:64]
+        with self._uow_factory() as uow:
+            if uow.assisgo_repo.get_execution_audit(operation_id) is None:
+                uow.assisgo_repo.record_execution_audit(
+                    OperacionAsistenteAuditoria(
+                        id=None,
+                        operacion_id=operation_id,
+                        idempotency_key=idem,
+                        tool_name=tool_name,
+                        entidad_tipo=entidad_tipo,
+                        entidad_id=entidad_id,
+                        pre_state=dict(pre_state),
+                        post_state=dict(post_state),
+                        executed_at=datetime.now(UTC),
+                    )
+                )
+                uow.commit()
+
     def execute_confirmed_write(
         self,
         tool_name: str,
@@ -1323,10 +2273,36 @@ class AssisGoToolRegistry:
         margin_table: MarginPolicyTable,
         timezone_name: str,
         reference_now: datetime | None = None,
+        operation_id: int | None = None,
+        idempotency_key: str | None = None,
+        pre_state: dict[str, Any] | None = None,
+        pre_commit_guard: Callable[[UnitOfWorkPort], None] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         parsed = self.validate_arguments(tool_name, params)
         tz = ZoneInfo(timezone_name)
         today = (reference_now.astimezone(tz) if reference_now is not None else datetime.now(tz)).date()
+        clean_idem = (idempotency_key or "").strip()[:64] or None
+
+        # H-02: Deduplicacion de extremo a extremo en el limite de ejecucion real
+        if clean_idem:
+            with self._uow_factory() as uow:
+                prev_audit = uow.assisgo_repo.get_execution_audit_by_idempotency_key(clean_idem)
+                if prev_audit is not None:
+                    prev_payload = dict(prev_audit.post_state)
+                    prev_payload["idempotent_replay"] = True
+                    return (
+                        f"Efecto ya aplicado previamente (idempotencia '{clean_idem}', "
+                        f"operación #{prev_audit.operacion_id}).",
+                        prev_payload,
+                    )
+
+        # Capturar instantanea previa fresca combinada con metadatos del preview
+        audit_pre: dict[str, Any] = dict(pre_state or {})
+        fresh_pre = self._capture_precondition_metadata(
+            tool_name, parsed, timezone_name=timezone_name
+        )
+        for k, v in fresh_pre.items():
+            audit_pre.setdefault(k, v)
 
         if tool_name == "prepare_create_activity":
             assert isinstance(parsed, PrepareCreateActivityArgs)
@@ -1344,9 +2320,19 @@ class AssisGoToolRegistry:
                     timezone_name=timezone_name,
                 )
             )
+            payload: dict[str, Any] = {"activity_id": created.id, "nombre": created.nombre}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="actividad",
+                entidad_id=created.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Actividad «{created.nombre}» (#{created.id}) creada correctamente.",
-                {"activity_id": created.id, "nombre": created.nombre},
+                payload,
             )
 
         if tool_name == "prepare_edit_activity":
@@ -1390,9 +2376,19 @@ class AssisGoToolRegistry:
                     timezone_name=timezone_name,
                 )
             )
+            payload = {"activity_id": updated.id, "nombre": updated.nombre}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="actividad",
+                entidad_id=updated.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Actividad «{updated.nombre}» (#{updated.id}) actualizada.",
-                {"activity_id": updated.id, "nombre": updated.nombre},
+                payload,
             )
 
         if tool_name == "prepare_complete_activity":
@@ -1406,9 +2402,19 @@ class AssisGoToolRegistry:
                     nota=parsed.nota,
                 )
             )
+            payload = {"activity_id": updated.id, "estado": updated.estado.value}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="actividad",
+                entidad_id=updated.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Actividad «{updated.nombre}» marcada como Finalizada.",
-                {"activity_id": updated.id, "estado": updated.estado.value},
+                payload,
             )
 
         if tool_name == "prepare_create_reminder_event":
@@ -1425,9 +2431,19 @@ class AssisGoToolRegistry:
                     timezone_name=timezone_name,
                 )
             )
+            payload = {"event_id": ev.id, "titulo": ev.titulo}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="evento_calendario",
+                entidad_id=ev.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Evento «{ev.titulo}» (#{ev.id}) creado en el calendario.",
-                {"event_id": ev.id, "titulo": ev.titulo},
+                payload,
             )
 
         if tool_name == "prepare_edit_event":
@@ -1473,9 +2489,19 @@ class AssisGoToolRegistry:
                     timezone_name=timezone_name,
                 )
             )
+            payload = {"event_id": updated_ev_edit.id, "titulo": updated_ev_edit.titulo}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="evento_calendario",
+                entidad_id=updated_ev_edit.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Evento «{updated_ev_edit.titulo}» (#{updated_ev_edit.id}) actualizado.",
-                {"event_id": updated_ev_edit.id, "titulo": updated_ev_edit.titulo},
+                payload,
             )
 
         if tool_name == "prepare_delete_event":
@@ -1483,9 +2509,19 @@ class AssisGoToolRegistry:
             deleted = self._calendar_events_uc.delete_event(parsed.event_id)
             if not deleted:
                 raise DomainValidationError(f"El evento #{parsed.event_id} no existía.")
+            payload = {"event_id": parsed.event_id, "deleted": True}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="evento_calendario",
+                entidad_id=parsed.event_id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Evento #{parsed.event_id} eliminado del calendario.",
-                {"event_id": parsed.event_id, "deleted": True},
+                payload,
             )
 
         if tool_name == "prepare_development_plan":
@@ -1501,14 +2537,25 @@ class AssisGoToolRegistry:
                     use_ai=parsed.use_ai,
                 )
             )
+            payload = {
+                "activity_id": res.actividad.id,
+                "version_id": res.version.id,
+                "version_numero": res.version.numero_version,
+                "sessions_created": res.sessions_created,
+            }
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="plan_desarrollo",
+                entidad_id=res.version.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Plan v{res.version.numero_version} generado para «{res.actividad.nombre}» "
                 f"con {res.sessions_created} sesión(es) agendadas.",
-                {
-                    "activity_id": res.actividad.id,
-                    "version_numero": res.version.numero_version,
-                    "sessions_created": res.sessions_created,
-                },
+                payload,
             )
 
         if tool_name == "prepare_plan_reorganization":
@@ -1524,13 +2571,24 @@ class AssisGoToolRegistry:
                     use_ai=parsed.use_ai,
                 )
             )
+            payload = {
+                "activity_id": res.actividad.id,
+                "version_id": res.version.id,
+                "version_numero": res.version.numero_version,
+                "sessions_created": res.sessions_created,
+            }
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="plan_desarrollo",
+                entidad_id=res.version.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Plan reorganizado a v{res.version.numero_version} con {res.sessions_created} sesión(es).",
-                {
-                    "activity_id": res.actividad.id,
-                    "version_numero": res.version.numero_version,
-                    "sessions_created": res.sessions_created,
-                },
+                payload,
             )
 
         if tool_name == "prepare_schedule_simulation":
@@ -1539,37 +2597,88 @@ class AssisGoToolRegistry:
             applied = self._simulation_service.apply_scenario(
                 req, daily_load, horario_id_override=parsed.horario_id
             )
-            return (
-                applied.message,
-                {"ok": applied.applied, "affected_entity_id": applied.affected_entity_id},
+            payload = {"ok": applied.applied, "affected_entity_id": applied.affected_entity_id}
+            if parsed.scenario_type == "swap_group" and parsed.horario_id is not None:
+                with self._uow_factory() as uow:
+                    sched_after = uow.schedule_repo.get_schedule(parsed.horario_id)
+                    payload["schedule_version_id"] = (
+                        sched_after.version_activa_id if sched_after else None
+                    )
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="simulacion_what_if",
+                entidad_id=applied.affected_entity_id,
+                pre_state=audit_pre,
+                post_state=payload,
             )
+            return (applied.message, payload)
 
         if tool_name == "prepare_calendar_sync":
             assert isinstance(parsed, PrepareCalendarSyncArgs)
             if parsed.subscription_id is not None:
                 res_one = self._sync_run_uc.sync_subscription(
-                    parsed.subscription_id, trigger="assisgo", timezone_name=timezone_name
+                    parsed.subscription_id,
+                    trigger="assisgo",
+                    timezone_name=timezone_name,
+                    idempotency_key=clean_idem,
+                    assisgo_operation_id=operation_id,
+                    pre_commit_guard=pre_commit_guard,
+                    pre_state=audit_pre,
                 )
+                if res_one.run.estado == SyncRunStatus.FAILED:
+                    err_detail = "; ".join(res_one.errors) or "Error de sincronización externa."
+                    raise SyncNetworkUncertainError(
+                        f"La sincronización de «{res_one.subscription.nombre}» falló o quedó "
+                        f"en estado incierto: {err_detail}"
+                    )
                 return (
                     f"Suscripción «{res_one.subscription.nombre}» sincronizada "
                     f"({res_one.run.estado.value}: {res_one.run.creados} creados, "
                     f"{res_one.run.actualizados} actualizados, {res_one.run.eliminados} eliminados).",
                     {
                         "subscription_id": res_one.subscription.id,
+                        "sync_run_id": res_one.run.id,
                         "status": res_one.run.estado.value,
                         "created": res_one.run.creados,
                         "updated": res_one.run.actualizados,
                         "deleted": res_one.run.eliminados,
                     },
                 )
-            res_all = self._sync_run_uc.sync_all_active(
-                trigger="assisgo", timezone_name=timezone_name
+            raw_sub_fps = audit_pre.get("_audit_pre_sub_fingerprints")
+            expected_sub_fps: dict[int, str] | None = None
+            if isinstance(raw_sub_fps, dict) and raw_sub_fps:
+                expected_sub_fps = {
+                    int(k): str(v) for k, v in raw_sub_fps.items() if v
+                }
+            raw_target_ids = audit_pre.get("_audit_target_subscription_ids")
+            target_sub_ids: list[int] | None = (
+                [int(x) for x in raw_target_ids if x is not None]
+                if isinstance(raw_target_ids, list)
+                else None
             )
+            res_all = self._sync_run_uc.sync_all_active(
+                trigger="assisgo",
+                timezone_name=timezone_name,
+                idempotency_key=clean_idem,
+                assisgo_operation_id=operation_id,
+                pre_commit_guard=pre_commit_guard,
+                pre_state=audit_pre,
+                expected_sub_fingerprints=expected_sub_fps,
+                target_subscription_ids=target_sub_ids,
+            )
+            if res_all.results and res_all.total_errors > 0:
+                raise SyncNetworkUncertainError(
+                    f"El lote de sincronización quedó incompleto ({res_all.total_errors}/"
+                    f"{len(res_all.results)} suscripción(es) con error o estado incierto)."
+                )
             return (
                 f"Sincronización finalizada ({len(res_all.results)} suscripción(es), "
                 f"{res_all.total_created} creados, {res_all.total_updated} actualizados).",
                 {
                     "subscriptions": len(res_all.results),
+                    "sync_run_ids": [r.run.id for r in res_all.results if r.run.id is not None],
                     "created": res_all.total_created,
                     "updated": res_all.total_updated,
                     "deleted": res_all.total_deleted,
@@ -1587,9 +2696,19 @@ class AssisGoToolRegistry:
                     timezone_name=timezone_name,
                 )
             )
+            payload = {"event_id": updated_ev.id, "titulo": updated_ev.titulo}
+            self._record_audit_receipt(
+                operation_id=operation_id,
+                idempotency_key=clean_idem,
+                tool_name=tool_name,
+                entidad_tipo="evento_calendario",
+                entidad_id=updated_ev.id,
+                pre_state=audit_pre,
+                post_state=payload,
+            )
             return (
                 f"Ocurrencia de «{updated_ev.titulo}» reprogramada correctamente.",
-                {"event_id": updated_ev.id, "titulo": updated_ev.titulo},
+                payload,
             )
 
         raise DomainValidationError(f"Ejecución no implementada para {tool_name}.")

@@ -52,7 +52,7 @@ class AssisGoAttachmentContext:
     def __post_init__(self) -> None:
         if self.kind not in {"document", "image_ocr", "audio_transcript"}:
             raise DomainValidationError(
-                f"Tipo de adjunto no soportado por AssisGo v1.3.1: {self.kind!r}."
+                f"Tipo de adjunto no soportado por AssisGo v1.3.2: {self.kind!r}."
             )
 
 
@@ -112,6 +112,8 @@ class OperacionAsistente:
     resultado: dict[str, Any] = field(default_factory=dict)
     confirmado_at: datetime | None = None
     created_at: datetime = field(default_factory=_utcnow)
+    idempotency_key: str = ""
+    claimed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.tool_name.strip():
@@ -128,3 +130,28 @@ class OperacionAsistente:
         exp = self.expires_at if self.expires_at.tzinfo is not None else self.expires_at.replace(tzinfo=UTC)
         ref_utc = ref.astimezone(UTC) if ref.tzinfo is not None else ref.replace(tzinfo=UTC)
         return ref_utc > exp
+
+
+@dataclass(slots=True)
+class OperacionAsistenteAuditoria:
+    """Recibo transaccional inequivoco de ejecucion de una mutacion de AssisGo (entidad 32)."""
+
+    id: int | None
+    operacion_id: int
+    idempotency_key: str
+    tool_name: str
+    entidad_tipo: str
+    entidad_id: int | None = None
+    pre_state: dict[str, Any] = field(default_factory=dict)
+    post_state: dict[str, Any] = field(default_factory=dict)
+    executed_at: datetime = field(default_factory=_utcnow)
+
+    def __post_init__(self) -> None:
+        if not self.idempotency_key.strip():
+            raise DomainValidationError(
+                "idempotency_key es obligatorio en OperacionAsistenteAuditoria."
+            )
+        if not self.tool_name.strip():
+            raise DomainValidationError(
+                "tool_name es obligatorio en OperacionAsistenteAuditoria."
+            )

@@ -10,6 +10,7 @@ from nexora.domain.entities.assisgo import (
     Conversacion,
     MensajeConversacion,
     OperacionAsistente,
+    OperacionAsistenteAuditoria,
 )
 from nexora.domain.entities.calendar import CapacidadDiaria, EventoCalendario
 from nexora.domain.entities.ingestion import (
@@ -491,13 +492,46 @@ class SyncRepositoryPort(Protocol):
 
     def create_sync_run(self, run: RegistroSincronizacion) -> RegistroSincronizacion: ...
 
+    def get_sync_run(self, run_id: int) -> RegistroSincronizacion | None: ...
+
     def update_sync_run(self, run: RegistroSincronizacion) -> RegistroSincronizacion: ...
+
+    def persist_sync_run_response(
+        self,
+        run_id: int,
+        *,
+        status_code: int,
+        not_modified: bool,
+        etag: str | None,
+        last_modified: str | None,
+        payload_bytes: bytes | None,
+        persisted_at_utc: datetime,
+    ) -> RegistroSincronizacion: ...
+
+    def clear_sync_run_response_payload(self, run_id: int) -> None: ...
+
+    def list_abandoned_runs_with_persisted_response(
+        self,
+        *,
+        exclude_run_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+    ) -> list[RegistroSincronizacion]: ...
 
     def list_sync_runs(
         self,
         *,
         conexion_id: int | None = None,
         limit: int = 40,
+    ) -> list[RegistroSincronizacion]: ...
+
+    def get_sync_run_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> RegistroSincronizacion | None: ...
+
+    def list_sync_runs_by_operation(
+        self,
+        operation_id: int,
     ) -> list[RegistroSincronizacion]: ...
 
     def recover_abandoned_sync_runs(
@@ -568,4 +602,42 @@ class AssisGoRepositoryPort(Protocol):
         only_pending: bool = False,
         limit: int = 100,
     ) -> list[OperacionAsistente]: ...
+
+    def acquire_operation_write_lock(self, operation_id: int) -> OperacionAsistente | None: ...
+
+    def get_operation_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> OperacionAsistente | None: ...
+
+    def claim_operation_for_execution(
+        self,
+        operation_id: int,
+        *,
+        expected_fingerprint: str,
+        now_utc: datetime,
+        override_idempotency_key: str | None = None,
+    ) -> OperacionAsistente | None: ...
+
+    def list_executing_operations(
+        self,
+        *,
+        exclude_operation_ids: Sequence[int] = (),
+        older_than_utc: datetime | None = None,
+    ) -> list[OperacionAsistente]: ...
+
+    def record_execution_audit(
+        self,
+        audit: OperacionAsistenteAuditoria,
+    ) -> OperacionAsistenteAuditoria: ...
+
+    def get_execution_audit(
+        self,
+        operation_id: int,
+    ) -> OperacionAsistenteAuditoria | None: ...
+
+    def get_execution_audit_by_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> OperacionAsistenteAuditoria | None: ...
 

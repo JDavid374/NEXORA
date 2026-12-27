@@ -26,6 +26,7 @@ from nexora.domain.exceptions.errors import ConfigurationError
 from nexora.infrastructure.configuration.manager import ConfigManager
 from nexora.infrastructure.configuration.paths import resolve_app_paths
 from nexora.presentation.theme_controller import ThemeController
+from tests.conftest import teardown_qml_session
 
 
 def test_main_qml_loads_without_warnings_and_hot_switches_themes(
@@ -74,8 +75,7 @@ def test_main_qml_loads_without_warnings_and_hot_switches_themes(
         assert (reloaded.window.width, reloaded.window.height) == (1280, 760)
         assert (reloaded.window.x, reloaded.window.y) == (150, 90)
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_system_theme_reacts_to_os_color_scheme_changes(qapp: object, tmp_path: Path) -> None:
@@ -138,8 +138,7 @@ Item {
         assert obj.property("monoResolved") == "JetBrains Mono"
         obj.deleteLater()
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_reduced_motion_and_settings_reset_in_qml(qapp: object, tmp_path: Path) -> None:
@@ -200,8 +199,7 @@ QtObject {
         assert reloaded.daily_load.max_daily_work_hours == 4.0
         probe.deleteLater()
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_wire_qml_engine_aborts_qml_load_when_mandatory_font_missing(
@@ -223,8 +221,7 @@ def test_wire_qml_engine_aborts_qml_load_when_mandatory_font_missing(
         assert exc_info.value.code == "MISSING_FONTS"
         assert engine.rootObjects() == []
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_wire_qml_engine_registers_fonts_before_loading_main_qml(
@@ -260,8 +257,7 @@ def test_wire_qml_engine_registers_fonts_before_loading_main_qml(
         assert call_order == ["load_embedded_fonts", "engine.load"]
         assert len(engine.rootObjects()) == 1
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_planner_import_vm_catalog_filters_and_qml_zero_warnings(
@@ -329,8 +325,7 @@ def test_planner_import_vm_catalog_filters_and_qml_zero_warnings(
         assert len(engine.rootObjects()) == 1
         assert warnings == [], f"Warnings QML en PlannerShellPage: {warnings}"
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_phase2_builder_and_my_schedule_viewmodels_and_qml_zero_warnings(
@@ -406,5 +401,4 @@ def test_phase2_builder_and_my_schedule_viewmodels_and_qml_zero_warnings(
         assert len(engine.rootObjects()) == 1
         assert warnings == [], f"Warnings QML en Fase 2 Planner: {warnings}"
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)

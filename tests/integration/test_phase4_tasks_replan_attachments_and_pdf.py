@@ -33,6 +33,7 @@ from nexora.domain.exceptions.errors import DomainValidationError
 from nexora.infrastructure.persistence.database.engine import verify_sqlite_integrity
 from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
 from nexora.presentation.viewmodels.tasks_vm import build_margin_policy_table
+from tests.conftest import teardown_qml_session
 
 
 def test_phase4_full_offline_lifecycle_attachments_replan_12_steps_and_plan_pdfs(
@@ -278,8 +279,7 @@ def test_phase4_tasks_vm_dashboard_integration_and_qml_zero_warnings(
         container.router.navigate("planner")
         assert warnings == [], f"Warnings QML inesperados en Fase 4: {warnings}"
     finally:
-        engine.deleteLater()
-        container.shutdown()
+        teardown_qml_session(engine, container)
 
 
 def test_ux_first_day_enrolled_subjects_and_generation_lock(

@@ -19,6 +19,13 @@ class DomainValidationError(NexoraError):
         super().__init__(message, code=code)
 
 
+class StaleOperationError(DomainValidationError):
+    """Conflicto optimista de concurrencia: el estado subyacente cambio antes de ejecutar."""
+
+    def __init__(self, message: str, *, code: str = "STALE_OPERATION") -> None:
+        super().__init__(message, code=code)
+
+
 class ConfigurationError(NexoraError):
     """Error al cargar, migrar o persistir la configuracion de usuario."""
 

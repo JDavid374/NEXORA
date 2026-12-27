@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from types import TracebackType
 from typing import Protocol, Self
 
@@ -52,3 +53,5 @@ class UnitOfWorkPort(Protocol):
     def commit(self) -> None: ...
 
     def rollback(self) -> None: ...
+
+    def shared_scope(self) -> AbstractContextManager[None]: ...

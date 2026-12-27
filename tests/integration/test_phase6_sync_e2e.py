@@ -39,6 +39,7 @@ from nexora.domain.enums.domain_enums import (
 from nexora.domain.exceptions.errors import DomainValidationError, SyncNetworkUncertainError
 from nexora.infrastructure.persistence.database.engine import build_alembic_config
 from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
+from tests.conftest import teardown_qml_session
 
 
 class _FakeIcsFeedFetcher:
@@ -413,8 +414,8 @@ def test_phase6_qml_sync_and_dashboard_zero_warnings() -> None:
 
     previous_handler = qInstallMessageHandler(_msg_handler)
     container = build_app_container(ephemeral=True)
+    engine = QQmlApplicationEngine()
     try:
-        engine = QQmlApplicationEngine()
         wire_qml_engine(engine, container)
 
         qml_root = (
@@ -455,5 +456,7 @@ def test_phase6_qml_sync_and_dashboard_zero_warnings() -> None:
 
         assert qml_warnings == [], f"Advertencias QML inesperadas: {qml_warnings}"
     finally:
-        qInstallMessageHandler(previous_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(previous_handler)

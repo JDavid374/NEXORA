@@ -10,8 +10,10 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
-from PySide6.QtCore import QObject, QtMsgType, qInstallMessageHandler
+from PySide6.QtCore import QObject, Qt, QtMsgType, qInstallMessageHandler
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickWindow
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from nexora.application.dto.assisgo_dto import SendAssisGoMessageCommand
@@ -23,6 +25,7 @@ from nexora.application.ports.ai_provider_port import (
 from nexora.application.use_cases.assisgo.execute_assisgo_turn import ExecuteAssisGoTurnUseCase
 from nexora.bootstrap import build_app_container, wire_qml_engine
 from nexora.domain.enums.domain_enums import AIMode, CloudAIProvider
+from tests.conftest import teardown_qml_session
 
 
 def _find_by_object_name(root: QObject, name: str) -> QObject | None:
@@ -185,7 +188,97 @@ def test_phase7_assisgo_drawer_and_intelligence_tab_zero_qml_warnings(tmp_path: 
         assert qml_warnings == [], f"Warnings QML inesperados: {qml_warnings}"
         assert captured_warnings == [], f"Warnings Qt inesperados: {captured_warnings}"
     finally:
-        qInstallMessageHandler(prev_handler)
-        engine.clearComponentCache()
-        del engine
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(prev_handler)
+
+
+def test_audit5_global_shortcuts_tab_and_ctrl_j_across_all_modules_and_input_safety(
+    tmp_path: Path,
+) -> None:
+    """Auditoria 5 (#10): Tab y Ctrl+J abren/cierran AssisGo en los 6 modulos sin romper campos de texto."""
+    app = QApplication.instance() or QApplication([])
+    container = build_app_container(
+        config_dir_override=tmp_path / "cfg",
+        data_dir_override=tmp_path / "data",
+    )
+    engine = QQmlApplicationEngine()
+    try:
+        wire_qml_engine(engine, container)
+        app.processEvents()
+        root = engine.rootObjects()[0]
+        assert isinstance(root, QQuickWindow)
+        root.show()
+        root.requestActivate()
+        app.processEvents()
+
+        # Asegurar drawer cerrado inicialmente
+        if container.shell_vm.assisgoDrawerOpen:
+            container.shell_vm.toggleAssisGoDrawer()
+            app.processEvents()
+
+        # 1. Probar Ctrl+J y Tab en TODOS los 6 modulos de la aplicacion
+        for mod in ("dashboard", "planner", "tasks", "sync", "intelligence", "settings"):
+            container.router.navigate(mod)
+            app.processEvents()
+            focused_item = root.activeFocusItem()
+            if focused_item is not None:
+                focused_item.setFocus(False)
+                app.processEvents()
+
+            # Ctrl+J abre y cierra AssisGo
+            assert container.shell_vm.assisgoDrawerOpen is False
+            QTest.keyClick(root, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            assert container.shell_vm.assisgoDrawerOpen is True, f"Ctrl+J no abrió en {mod}"
+
+            QTest.keyClick(root, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            assert container.shell_vm.assisgoDrawerOpen is False, f"Ctrl+J no cerró en {mod}"
+
+            # Tab (fuera de campos de texto) abre y cierra AssisGo
+            QTest.keyClick(root, Qt.Key.Key_Tab)
+            app.processEvents()
+            assert container.shell_vm.assisgoDrawerOpen is True, f"Tab no abrió en {mod}"
+
+            QTest.keyClick(root, Qt.Key.Key_Tab)
+            app.processEvents()
+            assert container.shell_vm.assisgoDrawerOpen is False, f"Tab no cerró en {mod}"
+
+        # 2. Activar IA, abrir AssisGo, enfocar el TextArea de chat y verificar que Tab NO cierra el drawer
+        container.config.intelligence.mode = AIMode.CLOUD
+        container.config.intelligence.cloud_provider = CloudAIProvider.GEMINI
+        container.config.intelligence.cloud_model = "gemini-2.5-flash"
+        container.config_manager.save(container.config)
+        container.assisgo_vm.refreshAiState()
+        container.shell_vm.toggleAssisGoDrawer()
+        drawer_panel = _find_by_object_name(root, "assisgoDrawerPanel")
+        assert drawer_panel is not None
+        prompt_input = _find_by_object_name(drawer_panel, "assisgoPromptInput")
+        assert prompt_input is not None
+
+        # Esperar deterministicamente a que la animacion del drawer termine y el input reciba foco activo
+        for _ in range(60):
+            app.processEvents()
+            prompt_input.forceActiveFocus()  # type: ignore[attr-defined]
+            app.processEvents()
+            if prompt_input.property("activeFocus") is True:
+                break
+            QTest.qWait(25)
+
+        assert container.shell_vm.assisgoDrawerOpen is True
+        assert prompt_input.property("activeFocus") is True
+        assert root.property("_tabBlockedByControl") is True
+
+        # Pulsar Tab estando dentro del campo de texto NO debe cerrar el drawer
+        QTest.keyClick(root, Qt.Key.Key_Tab)
+        app.processEvents()
+        assert container.shell_vm.assisgoDrawerOpen is True
+
+        # Pero Ctrl+J SI sigue cerrando el drawer incluso con el foco en el input
+        QTest.keyClick(root, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert container.shell_vm.assisgoDrawerOpen is False
+    finally:
+        teardown_qml_session(engine, container)

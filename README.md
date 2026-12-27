@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.1%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.1" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.2%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.2" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -40,12 +40,12 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
 
 - `domain/` — Entidades, enumeraciones y reglas puras de negocio (ciclo de vida, expansión RRULE, disponibilidad, motor de recomendaciones de 8 reglas y validación anti-SSRF/idempotencia de Sync).
 - `application/` — Casos de uso, DTOs y puertos de entrada/salida (Planner, Calendario, Tasks, Intelligence/What-If y Sync).
-- `infrastructure/` — Persistencia SQLite/SQLAlchemy, migraciones Alembic (`0001`–`0013`), importación/exportación ICS RFC 5545, cliente HTTP anti-SSRF para feeds `.ics`, PDF/OCR, respaldos ZIP, `keyring` seguro (Zero-Leak), recordatorios locales offline, sidecar local `llama.cpp` y adaptador HTTP OpenAI-compatible.
+- `infrastructure/` — Persistencia SQLite/SQLAlchemy, migraciones Alembic (`0001`–`0016`), importación/exportación ICS RFC 5545, cliente HTTP anti-SSRF para feeds `.ics`, PDF/OCR, respaldos ZIP, `keyring` seguro (Zero-Leak), recordatorios locales offline, sidecar local `llama.cpp` y adaptador HTTP OpenAI-compatible.
 - `presentation/` — ViewModels (`PySide6`), vistas `QML`, bandeja del sistema (`SystemTrayController`), temas reactivos y recursos gráficos/tipográficos.
 
 ---
 
-## Módulos implementados (v1.3.1 · Fases 0–7)
+## Módulos implementados (v1.3.2 · Fases 0–7)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, excepciones e integración de bloques externos `EXTERNO_SYNC` de solo lectura.
@@ -64,8 +64,8 @@ NEXORA sigue una **arquitectura limpia en 4 capas** dentro de [`src/nexora`](src
 - **NEXORA AssisGo (Fase 7 · Asistente Conversacional Transversal):**
   - **Acceso transversal:** Drawer lateral derecho (`Tab` / `Ctrl+J` / botón superior) y vista expandida en **Intelligence → AssisGo**, con burbujas responsivas y renderizado nativo **Markdown** (`Text.MarkdownText`), bloqueo guiado si la IA está desactivada y aviso único de consumo (`usage_notice_acknowledged`).
   - **Streaming SSE, Tool Calling y errores:** Ejecución sobre `AIProviderPort` (`--jinja` en sidecar local con optimización de contexto `4096` tokens y OpenAI-compatible en nube), fallback JSON estructurado para el perfil local `Eco (0.5B)` y traducción de errores HTTP/cuotas (`400`–`504`, `Retry-After`, red) a notificaciones flotantes claras.
-  - **Aislamiento estricto y confirmación *anti-stale*:** `AssisGoToolRegistry` opera exclusivamente vía casos de uso de `Application` (12 herramientas de lectura libre + 11 de escritura que generan tarjetas **Antes/Después** con `state_fingerprint` SHA-256 y TTL de 15 min antes de mutar datos).
-  - **Contexto implícito y adjuntos:** Soporte de `context_ref` desde recordatorios locales sin contaminar el historial visible del chat, más lectura/condensación local de documentos, imágenes (Tesseract OCR) y transcripciones (`.srt`/`.vtt`).
+  - **Aislamiento estricto y confirmación *anti-stale*:** `AssisGoToolRegistry` opera exclusivamente vía casos de uso de `Application` (12 herramientas de lectura libre + 11 de escritura que generan tarjetas **Antes/Después** con reclamación atómica, idempotencia de extremo a extremo, recibos de auditoría transaccionales, `state_fingerprint` SHA-256 y TTL de 15 min antes de mutar datos, además de recuperación segura tras cierres inesperados).
+  - **Contexto implícito, adjuntos y ciclo de vida:** Soporte de `context_ref` desde recordatorios locales sin contaminar el historial visible del chat, lectura/condensación local de documentos, imágenes (Tesseract OCR) y transcripciones (`.srt`/`.vtt`), y cierre determinista de ventanas/motor QML y `AppContainer`.
 
 ---
 

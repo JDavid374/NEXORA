@@ -60,6 +60,7 @@ from nexora.infrastructure.sync.ics_feed_fetcher import (
 )
 from nexora.presentation.tray_controller import SystemTrayController
 from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
+from tests.conftest import teardown_qml_session
 
 
 def _ics_bytes(blocks: list[str]) -> bytes:
@@ -744,8 +745,8 @@ def test_section2_qml_full_pages_sweep_zero_warnings() -> None:
 
     previous_handler = qInstallMessageHandler(_msg_handler)
     container = build_app_container(ephemeral=True)
+    engine = QQmlApplicationEngine()
     try:
-        engine = QQmlApplicationEngine()
         wire_qml_engine(engine, container)
         pages_dir = Path(__file__).resolve().parents[2] / "src" / "nexora" / "presentation" / "qml" / "pages"
 
@@ -768,8 +769,10 @@ def test_section2_qml_full_pages_sweep_zero_warnings() -> None:
 
         assert qml_warnings == [], f"Advertencias QML inesperadas: {qml_warnings}"
     finally:
-        qInstallMessageHandler(previous_handler)
-        container.shutdown()
+        try:
+            teardown_qml_session(engine, container)
+        finally:
+            qInstallMessageHandler(previous_handler)
 
 
 # =============================================================================
