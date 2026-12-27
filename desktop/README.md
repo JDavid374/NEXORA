@@ -1,8 +1,21 @@
-# NEXORA Desktop — Windows (Python 3.15 + PySide6 / QML)
+<p align="center">
+  <img src="../shared/branding/Logotipo%20NEXORA.png" alt="NEXORA Logo" width="220" />
+</p>
 
-Aplicación de escritorio **offline-first** de NEXORA (`v1.3.2` · Fases 0–7 completadas y auditadas, lista para Fase 8 de empaquetado e instalador).
+<h1 align="center">NEXORA Desktop — <em>Everything in sync.</em></h1>
 
-Para la visión general del monorepo y el plan del port móvil, consulta el [README raíz](../README.md), [PLAN_IMPLEMENTACION_NEXORA.md](../PLAN_IMPLEMENTACION_NEXORA.md) y [BACKUP_AND_SCHEMA_CONTRACT.md](../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md).
+<p align="center">
+  <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.2%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.2" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
+  <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
+  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
+  <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Platform Windows" /></a>
+</p>
+
+<p align="center">
+  Aplicación de escritorio <strong>offline-first</strong> de NEXORA (<code>v1.3.2</code> · Fases 0–7 cerradas y auditadas, lista para Fase 8). Para la visión general del monorepo y el plan del port móvil, consulta el <a href="../README.md">README raíz</a>, <a href="../PLAN_IMPLEMENTACION_NEXORA.md">PLAN_IMPLEMENTACION_NEXORA.md</a> y <a href="../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md">BACKUP_AND_SCHEMA_CONTRACT.md</a>.
+</p>
 
 ---
 

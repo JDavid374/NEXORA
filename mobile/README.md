@@ -1,6 +1,20 @@
-# NEXORA Mobile — Android / iOS (Flutter & Dart)
+<p align="center">
+  <img src="../shared/branding/Logotipo%20NEXORA.png" alt="NEXORA Logo" width="220" />
+</p>
 
-> **Estado:** Carpeta base preparada en el monorepo. La implementación de las **Fases M0 a M7** iniciará al concluir la **Fase 8 de NEXORA Desktop**.
+<h1 align="center">NEXORA Mobile — <em>Everything in sync.</em></h1>
+
+<p align="center">
+  <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
+  <a href="../PLAN_IMPLEMENTACION_NEXORA_MOBILE.md"><img src="https://img.shields.io/badge/Estado-Planificado%20(Fases%20M0%E2%80%93M7)-2563EB?style=for-the-badge" alt="Estado Planificado" /></a>
+  <a href="https://flutter.dev/"><img src="https://img.shields.io/badge/UI-Flutter%20%2F%20Dart%203.x-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter Dart" /></a>
+  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20(38%20tablas)-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
+  <a href="https://www.android.com/"><img src="https://img.shields.io/badge/OS-Android%20(APK)%20%C2%B7%20Futuro%20iOS-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android y futuro iOS" /></a>
+</p>
+
+<p align="center">
+  Port móvil <strong>offline-first</strong> de NEXORA en Flutter/Dart. Carpeta base preparada en el monorepo; la implementación de las <strong>Fases M0 a M7</strong> iniciará al concluir la <strong>Fase 8 de NEXORA Desktop</strong>.
+</p>
 
 ---
 
