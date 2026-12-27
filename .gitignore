@@ -1,6 +1,8 @@
-# Entornos virtuales y compilados Python
+# Entornos virtuales y compilados Python (Desktop)
 .venv/
 venv/
+desktop/.venv/
+desktop/venv/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -8,7 +10,31 @@ __pycache__/
 .eggs/
 build/
 dist/
+desktop/build/
+desktop/dist/
 *.spec
+
+# Flutter / Dart / Android / iOS (Mobile)
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/key.properties
+mobile/ios/Pods/
+mobile/ios/.symlinks/
+mobile/ios/Flutter/ephemeral/
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # Testing, cobertura y cache de herramientas
 .pytest_cache/
@@ -37,6 +63,6 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# Archivos de análisis
+# Archivos de análisis locales
 MEJORAS_PLANNER_CALENDARIO_CASOS.md
-
+docs/MEJORAS_PLANNER_CALENDARIO_CASOS.md
