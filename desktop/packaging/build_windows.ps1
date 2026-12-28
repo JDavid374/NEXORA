@@ -2,7 +2,7 @@
 # Ejecutar desde desktop\:  powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 
 param(
-    [string]$Version = "1.4.0",
+    [string]$Version = "1.4.2",
     [switch]$SkipTesseract,
     [switch]$SkipInstaller
 )

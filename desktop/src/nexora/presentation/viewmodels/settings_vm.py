@@ -627,9 +627,37 @@ class SettingsViewModel(BaseViewModel):
         expected_sha: str = "",
         version: str = "",
     ) -> bool:
-        """Lanza `NEXORA-Updater.exe` (empaquetado) o el modulo Python equivalente en desarrollo."""
+        """Lanza el instalador/actualizador grafico o el modulo Python equivalente en desarrollo."""
         if getattr(sys, "frozen", False):
             exe_dir = Path(sys.executable).resolve().parent
+            if (
+                mode == "update"
+                and installer_path is not None
+                and installer_path.is_file()
+                and installer_path.suffix.lower() == ".exe"
+            ):
+                # Lanzar directamente el NEXORA-Setup.exe descargado fuera de `{app}` para que
+                # Inno Setup no cierre el actualizador mientras reemplaza `{app}` y reinicie NEXORA.exe.
+                cmd = [
+                    str(installer_path),
+                    "--mode",
+                    "update",
+                    "--install-dir",
+                    str(exe_dir),
+                ]
+                if version:
+                    cmd.extend(["--version", version])
+                try:
+                    subprocess.Popen(cmd)
+                    return True
+                except OSError as exc:
+                    self._notifier.notify(
+                        "No se pudo iniciar el actualizador",
+                        str(exc),
+                        NotificationLevel.ERROR,
+                    )
+                    return False
+
             updater_exe = exe_dir / "NEXORA-Updater.exe"
             if not updater_exe.is_file():
                 self._notifier.notify(

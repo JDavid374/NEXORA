@@ -326,19 +326,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             app.processEvents()
             time.sleep(0.015)
 
-        # Comprobacion silenciosa de actualizaciones al iniciar (timeout corto, nunca bloquea offline)
+        # Comprobacion obligatoria al arrancar (independiente de la comprobacion periodica en ejecucion)
+        startup_update_res = None
         if not cli_args.dev_ephemeral and container.config.updates.auto_check_enabled:
             from nexora.infrastructure.updates.github_updater import GitHubReleasesUpdater
 
+            _pump_splash(app, splash_obj, "Comprobando actualizaciones...", 96)
             startup_updater = GitHubReleasesUpdater(timeout_seconds=2.5)
-            if startup_updater.should_check_automatically(container.config.updates):
-                _pump_splash(app, splash_obj, "Comprobando actualizaciones...", 96)
-                startup_res = startup_updater.check_for_updates(
-                    current_version=__version__,
-                    skipped_version=container.config.updates.skipped_version,
-                    timeout_seconds=2.5,
-                )
-                container.settings_vm.apply_startup_update_result(startup_res)
+            startup_update_res = startup_updater.check_for_updates(
+                current_version=__version__,
+                skipped_version=container.config.updates.skipped_version,
+                timeout_seconds=2.5,
+            )
 
         if splash_obj is not None:
             if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):
@@ -356,6 +355,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 root_window,
                 container.config.window,
                 maximized=window_was_maximized,
+            )
+
+        if startup_update_res is not None:
+            from PySide6.QtCore import QTimer
+
+            _pending_update_res = startup_update_res
+            _settings_vm_ref = container.settings_vm
+            QTimer.singleShot(
+                350,
+                lambda: _settings_vm_ref.apply_startup_update_result(_pending_update_res),
             )
 
         from nexora.presentation.tray_controller import SystemTrayController

@@ -45,7 +45,7 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "v1.4.1"
+                text: "v" + appShell.appVersion
                 tone: Theme.syncAccent
             }
 

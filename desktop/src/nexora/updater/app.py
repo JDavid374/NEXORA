@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import subprocess
@@ -88,7 +89,7 @@ class InstallerBridge(QObject):
         self._mode = mode
         self._target_version = target_version
         self._installer_path = installer_path or (
-            _resolve_bundled_payload() if mode == "install" else None
+            _resolve_bundled_payload() if mode in ("install", "update") else None
         )
         self._expected_sha256 = expected_sha256
         self._is_dark = is_dark
@@ -147,6 +148,8 @@ class InstallerBridge(QObject):
         self.stateChanged.emit()
         if done:
             self.finished.emit(True, "")
+            if self._mode == "update":
+                QTimer.singleShot(1600, self.closeApp)
         elif error:
             self.finished.emit(False, error)
 
@@ -262,36 +265,46 @@ class InstallerBridge(QObject):
         return b"NEXORA.exe" in (res.stdout or b"")
 
     def _close_running_nexora(self, timeout_s: float = 6.0) -> None:
-        """Cierra activamente `NEXORA.exe` si esta abierto (primero cierre suave, luego forzado)."""
+        """Cierra limpiamente `NEXORA.exe` sin disparar el dialogo de confirmacion de salida."""
         if sys.platform != "win32" or not self._is_nexora_running():
             return
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        # 1) Intento de cierre suave (WM_CLOSE)
-        subprocess.run(
-            ["taskkill", "/IM", "NEXORA.exe"],
-            capture_output=True,
-            check=False,
-            creationflags=flags,
-        )
-        grace_deadline = time.monotonic() + min(2.0, timeout_s)
-        while time.monotonic() < grace_deadline:
-            if not self._is_nexora_running():
-                return
-            time.sleep(0.25)
-
-        # 2) Si permanece abierto (p. ej. minimizado en bandeja), cierre definitivo del proceso
-        if self._is_nexora_running():
+        sentinel = self._paths.data_dir / ".external_shutdown"
+        try:
+            self._paths.data_dir.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text(self._mode, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            # 1) Cierre limpio via WM_CLOSE (NEXORA detecta .external_shutdown y sale sin exitDialog)
             subprocess.run(
-                ["taskkill", "/F", "/IM", "NEXORA.exe"],
+                ["taskkill", "/IM", "NEXORA.exe"],
                 capture_output=True,
                 check=False,
                 creationflags=flags,
             )
-            hard_deadline = time.monotonic() + max(2.0, timeout_s - 2.0)
-            while time.monotonic() < hard_deadline:
+            grace_deadline = time.monotonic() + min(3.0, timeout_s)
+            while time.monotonic() < grace_deadline:
                 if not self._is_nexora_running():
                     return
                 time.sleep(0.25)
+
+            # 2) Si permanece abierto (p. ej. minimizado en bandeja), cierre definitivo del proceso
+            if self._is_nexora_running():
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", "NEXORA.exe"],
+                    capture_output=True,
+                    check=False,
+                    creationflags=flags,
+                )
+                hard_deadline = time.monotonic() + max(2.0, timeout_s - 3.0)
+                while time.monotonic() < hard_deadline:
+                    if not self._is_nexora_running():
+                        return
+                    time.sleep(0.25)
+        finally:
+            with contextlib.suppress(OSError):
+                sentinel.unlink(missing_ok=True)
 
     def _launch_nexora_exe(self) -> None:
         target_dir = self._install_dir or _default_user_install_dir()

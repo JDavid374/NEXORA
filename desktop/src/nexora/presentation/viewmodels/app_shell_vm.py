@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from datetime import datetime
@@ -283,6 +284,16 @@ class AppShellViewModel(BaseViewModel):
         except ValueError:
             lvl = NotificationLevel.INFO
         self._notifier.notify(title, message, lvl)
+
+    @Slot(result=bool)
+    def consumeExternalShutdownRequest(self) -> bool:
+        """Devuelve True si el actualizador/desinstalador solicito cierre limpio sin dialogo."""
+        sentinel = self._paths.data_dir / ".external_shutdown"
+        if not sentinel.is_file():
+            return False
+        with contextlib.suppress(OSError):
+            sentinel.unlink(missing_ok=True)
+        return True
 
     @Slot()
     def prepareShutdown(self) -> None:

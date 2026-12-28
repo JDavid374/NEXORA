@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.4.1%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.4.1" /></a>
+  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.4.2%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.4.2" /></a>
   <a href="mobile/"><img src="https://img.shields.io/badge/Mobile-Planificado%20(Flutter%20%C2%B7%20Android)-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Mobile Flutter" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20(Migraci%C3%B3n%200017)-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
 </p>
@@ -17,7 +17,7 @@
 
 ---
 
-## Vista previa (NEXORA Desktop v1.4.1)
+## Vista previa (NEXORA Desktop v1.4.2)
 
 | Modo oscuro | Modo claro |
 |---|---|
@@ -29,14 +29,14 @@
 
 | Carpeta | Plataforma / Propósito | Estado actual | Tags de Release |
 |---|---|---|---|
-| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.4.1** (Fases 0–8 completadas + mejoras post-Fase 8) | `desktop-vX.Y.Z` |
-| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras v1.4.1 de Desktop) | `mobile-vX.Y.Z` |
+| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.4.2** (Fases 0–8 completadas + mejoras post-Fase 8) | `desktop-vX.Y.Z` |
+| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras v1.4.2 de Desktop) | `mobile-vX.Y.Z` |
 | [`shared/`](shared/) | Activos maestros de marca (`branding/`) y contrato de interoperabilidad SQLite + `.zip` (`contracts/`) | Activo | Compartido |
 | [`docs/`](docs/) | Capturas, auditorías, presentación ejecutiva, registros de regularización y licencias de terceros | Activo | — |
 
 ---
 
-## Módulos de NEXORA Desktop (`v1.4.1` · Fases 0–8)
+## Módulos de NEXORA Desktop (`v1.4.2` · Fases 0–8)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, selectores visuales de fecha y hora, excepciones y **edición/eliminación local de eventos propios y externos** (con protección automática para que futuras sincronizaciones no sobrescriban tus cambios).

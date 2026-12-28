@@ -126,6 +126,13 @@ Window {
 
     // Window listener: al pulsar X minimiza a bandeja si esta habilitado, o muestra el dialogo de salida
     onClosing: function(close) {
+        if (appShell.consumeExternalShutdownRequest()) {
+            close.accepted = false
+            exitDialog.forceClosing = true
+            appShell.prepareShutdown()
+            Qt.quit()
+            return
+        }
         if (!exitDialog.forceClosing) {
             close.accepted = false
             if (appShell.trayAvailable && appShell.minimizeToTrayOnClose) {
@@ -447,7 +454,7 @@ Window {
             Rectangle {
                 visible: settingsVm.latestReleaseNotes.length > 0
                 Layout.fillWidth: true
-                implicitHeight: Math.min(140, notesTxt.implicitHeight + 16)
+                implicitHeight: Math.min(200, notesTxt.implicitHeight + 22)
                 radius: Theme.radiusSm
                 color: Theme.surfaceSecondary
                 border.width: 1
@@ -455,15 +462,19 @@ Window {
                 clip: true
 
                 ScrollView {
+                    id: notesScroll
                     anchors.fill: parent
-                    anchors.margins: 8
+                    anchors.margins: 10
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     clip: true
                     Text {
                         id: notesTxt
-                        width: parent.width
+                        width: notesScroll.availableWidth
                         text: settingsVm.latestReleaseNotes
+                        textFormat: Text.MarkdownText
                         font.family: Theme.fontBody
-                        font.pixelSize: 11
+                        font.pixelSize: 12
                         color: Theme.textPrimary
                         wrapMode: Text.Wrap
                     }

@@ -823,12 +823,16 @@ Item {
                     id: inputScroll
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     clip: true
 
                     TextArea {
                         id: promptInput
                         objectName: "assisgoPromptInput"
-                        placeholderText: "Pregúntale a AssisGo… (Enter envía · Ctrl+V pega imagen · Arrastra archivos)"
+                        placeholderText: panel.compactMode
+                                         ? "Pregúntale a AssisGo…"
+                                         : "Pregúntale a AssisGo… (Enter envía · Ctrl+V pega · Arrastra archivos)"
                         placeholderTextColor: Theme.textSecondary
                         color: Theme.textPrimary
                         font.family: Theme.fontBody
