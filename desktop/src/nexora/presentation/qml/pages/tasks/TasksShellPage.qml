@@ -46,6 +46,10 @@ Item {
         && tasksVm.selectedActivity.selected_plan_version
         && !tasksVm.selectedActivity.selected_plan_version.is_current
     )
+    readonly property bool isCurrentPlanVersion: Boolean(
+        tasksVm.selectedActivity.selected_plan_version
+        && tasksVm.selectedActivity.selected_plan_version.is_current
+    )
     property int pickerYear: (new Date()).getFullYear()
     property int pickerMonth: (new Date()).getMonth() // 0..11
     property int pickerHour: 23
@@ -356,7 +360,7 @@ Item {
 
                 NexoraBadge {
                     Layout.alignment: Qt.AlignBottom
-                    text: "v1.4.0"
+                    text: "v1.4.1"
                     tone: Theme.tasksAccent
                 }
             }
@@ -999,6 +1003,9 @@ Item {
                                     model: (tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.jornadas) || []
                                     delegate: Rectangle {
                                         required property var modelData
+                                        readonly property string liveJourneyEstado: (tasksVm.journeyStateMap && tasksVm.journeyStateMap[String(modelData.id)])
+                                                                                    ? tasksVm.journeyStateMap[String(modelData.id)]
+                                                                                    : modelData.estado
                                         Layout.fillWidth: true
                                         implicitHeight: jCol.implicitHeight + 16
                                         radius: Theme.radiusSm
@@ -1006,7 +1013,7 @@ Item {
                                                ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.08)
                                                : Theme.surfaceSecondary
                                         border.width: modelData.is_current ? 2 : 1
-                                        border.color: modelData.estado === "completada"
+                                        border.color: liveJourneyEstado === "completada"
                                                       ? Theme.success
                                                       : (modelData.is_current ? Theme.primary : Theme.border)
 
@@ -1034,10 +1041,10 @@ Item {
                                                     tone: Theme.primary
                                                 }
                                                 NexoraBadge {
-                                                    text: modelData.estado
-                                                    tone: modelData.estado === "completada"
+                                                    text: liveJourneyEstado
+                                                    tone: liveJourneyEstado === "completada"
                                                           ? Theme.success
-                                                          : (modelData.estado === "en_desarrollo" ? Theme.primary : Theme.info)
+                                                          : (liveJourneyEstado === "en_desarrollo" ? Theme.primary : Theme.info)
                                                 }
                                             }
 
@@ -1064,9 +1071,16 @@ Item {
                                             NexoraCheckBox {
                                                 visible: (modelData.instrucciones || []).length > 0
                                                 text: "Marcar todas como completadas"
-                                                checked: (modelData.instrucciones || []).length > 0 && (modelData.instrucciones || []).every(function(ins) { return Boolean(ins.completada) })
-                                                enabled: Boolean(tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.is_current)
+                                                enabled: root.isCurrentPlanVersion
                                                 onToggled: tasksVm.toggleAllJourneyInstructions(modelData.id, checked)
+                                                Binding on checked {
+                                                    value: (modelData.instrucciones || []).length > 0 && (modelData.instrucciones || []).every(function(ins) {
+                                                        var m = tasksVm.instructionCompletionMap
+                                                        var k = String(ins.id)
+                                                        return m && (k in m) ? Boolean(m[k]) : Boolean(ins.completada)
+                                                    })
+                                                    restoreMode: Binding.RestoreNone
+                                                }
                                             }
 
                                             Repeater {
@@ -1078,12 +1092,19 @@ Item {
                                                     NexoraCheckBox {
                                                         Layout.fillWidth: true
                                                         text: modelData.contenido
-                                                        checked: Boolean(modelData.completada)
-                                                        enabled: Boolean(tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.is_current)
+                                                        enabled: root.isCurrentPlanVersion
                                                         onToggled: tasksVm.toggleInstruction(modelData.id, checked)
+                                                        Binding on checked {
+                                                            value: {
+                                                                var m = tasksVm.instructionCompletionMap
+                                                                var k = String(modelData.id)
+                                                                return m && (k in m) ? Boolean(m[k]) : Boolean(modelData.completada)
+                                                            }
+                                                            restoreMode: Binding.RestoreNone
+                                                        }
                                                     }
                                                     NexoraButton {
-                                                        visible: Boolean(tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.is_current)
+                                                        visible: root.isCurrentPlanVersion
                                                         text: "Editar"
                                                         variant: "ghost"
                                                         onClicked: {
@@ -1093,7 +1114,7 @@ Item {
                                                         }
                                                     }
                                                     NexoraButton {
-                                                        visible: Boolean(tasksVm.selectedActivity.selected_plan_version && tasksVm.selectedActivity.selected_plan_version.is_current)
+                                                        visible: root.isCurrentPlanVersion
                                                         text: "×"
                                                         variant: "ghost"
                                                         onClicked: tasksVm.deletePlanInstruction(modelData.id)

@@ -243,6 +243,7 @@ class NotificationsConfig(_StrictSection):
     deadline_advance_hours: int = Field(default=24, ge=1, le=168)
     desktop_sound_enabled: bool = True
     minimize_to_tray_on_close: bool = True
+    start_with_windows: bool = False
     desktop_reminders_enabled: bool = True
     reminder_lead_minutes: int = Field(default=15, ge=1, le=120)
     notifications_paused: bool = False

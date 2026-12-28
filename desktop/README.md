@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.4.0%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.4.0" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.4.1%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.4.1" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  Aplicación de escritorio <strong>offline-first</strong> de NEXORA (<code>v1.4.0</code> · Fases 0–8 completadas, con instalador/desinstalador propio <code>NEXORA-Setup.exe</code>, auto-actualización verificada por SHA-256 y Tesseract OCR portable). Para la visión general del monorepo y el plan del port móvil, consulta el <a href="../README.md">README raíz</a>, <a href="../PLAN_IMPLEMENTACION_NEXORA.md">PLAN_IMPLEMENTACION_NEXORA.md</a> y <a href="../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md">BACKUP_AND_SCHEMA_CONTRACT.md</a>.
+  Aplicación de escritorio <strong>offline-first</strong> de NEXORA (<code>v1.4.1</code> · Fases 0–8 completadas + mejoras post-Fase 8: Drag & Drop / <code>Ctrl+V</code> en AssisGo, OCR en segundo plano, marcado instantáneo en Tasks e inicio automático opcional con Windows). Para la visión general del monorepo y el plan del port móvil, consulta el <a href="../README.md">README raíz</a>, <a href="../PLAN_IMPLEMENTACION_NEXORA.md">PLAN_IMPLEMENTACION_NEXORA.md</a> y <a href="../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md">BACKUP_AND_SCHEMA_CONTRACT.md</a>.
 </p>
 
 ---
@@ -88,6 +88,24 @@ Los reportes oficiales de Academusoft 4.0 contienen capa vectorial nativa y se p
 ```
 
 Requiere **Tesseract OCR** (`spa`/`eng`, autodetectado en `PATH` o rutas estándar de Windows; en Fase 8 se empaquetará de forma portable dentro del instalador).
+
+---
+
+## Modo de uso
+
+1. **Instalación o arranque:**
+   - **Usuario final:** ejecuta `NEXORA-Setup.exe`, elige si deseas accesos directos en **Escritorio** y **Menú Inicio** (y opcionalmente iniciar NEXORA automáticamente con Windows) y pulsa **Instalar**.
+   - **Desarrollo:** ejecuta `.\.venv\Scripts\python.exe -m nexora.main` desde `desktop/`.
+2. **Primer recorrido (Tutoriales):** cada módulo muestra la primera vez una guía paso a paso destacando las zonas clave de la pantalla. Puedes omitirla en cualquier momento y el progreso se guarda en `nexora_config.json`.
+3. **Flujo diario recomendado:**
+   - **Dashboard:** consulta tu ocupación semanal, clases del día, próximas entregas y avisos de sincronización.
+   - **Planner & Calendario:** importa tu oferta académica en PDF, genera horarios sin cruces y gestiona eventos locales o externos (con protección automática para que una sincronización no sobrescriba tus ediciones o borrados locales).
+   - **Tasks:** crea actividades (manualmente o desde archivo), genera un **Plan de desarrollo** por jornadas y marca tu avance al instante (individualmente o con *«Marcar todas como completadas»*).
+   - **Sync:** vincula enlaces `.ics` privados de Google/Outlook para sincronización automática sin OAuth y recibe recordatorios locales desde la bandeja del sistema.
+   - **Intelligence & AssisGo:** usa el panel lateral de **AssisGo** (`Tab` / `Ctrl+J`) para consultar tu agenda o preparar cambios con confirmación visual. Puedes adjuntar archivos con **`+`**, **arrastrándolos al chat** o **pegándolos con `Ctrl+V`** (imágenes o archivos copiados desde el Explorador de Windows).
+4. **Actualización y desinstalación:**
+   - Desde **Configuración → Actualizaciones** puedes comprobar nuevas versiones (`desktop-v*`) verificadas con `SHA-256`.
+   - Para desinstalar, usa **Configuración → Desinstalar NEXORA**, *Configuración de Windows → Aplicaciones instaladas*, *Panel de Control* o el acceso *Desinstalar NEXORA* en el Menú Inicio, eligiendo qué datos conservar.
 
 ---
 

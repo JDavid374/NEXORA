@@ -42,6 +42,7 @@ Window {
     property int prevSlideIndex: -1
     property bool createDesktopIcon: true
     property bool createStartMenuIcon: true
+    property bool enableAutostart: false
     property bool removeAiModels: true
     property bool removeUserData: false
     property bool removeConfig: false
@@ -436,6 +437,42 @@ Window {
                     }
                 }
 
+                CheckBox {
+                    id: chkAutostart
+                    Layout.fillWidth: true
+                    checked: win.enableAutostart
+                    enabled: !installerBridge.busy
+                    onToggled: win.enableAutostart = checked
+                    text: "Iniciar NEXORA automáticamente al encender el equipo"
+                    indicator: Rectangle {
+                        implicitWidth: 18
+                        implicitHeight: 18
+                        x: chkAutostart.leftPadding
+                        y: parent.height / 2 - height / 2
+                        radius: 4
+                        color: chkAutostart.checked ? win.accent : "transparent"
+                        border.width: 1.5
+                        border.color: chkAutostart.checked ? win.accent : win.borderCol
+                        Text {
+                            anchors.centerIn: parent
+                            visible: chkAutostart.checked
+                            text: "✓"
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            color: "#FFFFFF"
+                        }
+                    }
+                    contentItem: Text {
+                        text: chkAutostart.text
+                        font.family: "Inter"
+                        font.pixelSize: 12
+                        color: win.textPrimary
+                        leftPadding: chkAutostart.indicator.width + 8
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
                 RowLayout {
                     Layout.topMargin: 10
                     spacing: 10
@@ -473,7 +510,8 @@ Window {
                         hoverEnabled: true
                         onClicked: installerBridge.runInstall(
                             win.createDesktopIcon,
-                            win.createStartMenuIcon
+                            win.createStartMenuIcon,
+                            win.enableAutostart
                         )
                         background: Rectangle {
                             implicitHeight: 36

@@ -23,6 +23,7 @@ from nexora.infrastructure.persistence.database.backup_archive import (
     create_integral_backup_zip,
     restore_integral_backup_zip,
 )
+from nexora.infrastructure.system.windows_autostart import set_windows_autostart
 from nexora.infrastructure.updates.github_updater import (
     GitHubReleasesUpdater,
     ReleaseInfo,
@@ -381,6 +382,36 @@ class SettingsViewModel(BaseViewModel):
             )
         finally:
             self._set_busy(False)
+
+    @Property(bool, notify=settingsChanged)
+    def startWithWindows(self) -> bool:
+        return bool(self._config.notifications.start_with_windows)
+
+    @Slot(bool)
+    def setStartWithWindows(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._config.notifications.start_with_windows == val:
+            return
+        ok = set_windows_autostart(val)
+        if sys.platform == "win32" and not ok:
+            self._notifier.notify(
+                "No se pudo cambiar el inicio automático",
+                "Windows no permitió actualizar la clave de inicio del usuario.",
+                NotificationLevel.WARNING,
+            )
+            return
+        self._config.notifications.start_with_windows = val
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+        self._notifier.notify(
+            "Inicio con Windows actualizado",
+            (
+                "NEXORA se iniciará automáticamente al encender el equipo."
+                if val
+                else "Inicio automático con Windows desactivado."
+            ),
+            NotificationLevel.SUCCESS,
+        )
 
     @Slot(bool)
     def setMinimizeToTrayOnClose(self, enabled: bool) -> None:

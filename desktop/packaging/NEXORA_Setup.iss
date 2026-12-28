@@ -43,6 +43,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"
 Name: "startmenuicon"; Description: "Crear accesos directos en el menú Inicio"; GroupDescription: "Accesos directos:"
+Name: "autostart"; Description: "Iniciar NEXORA automáticamente al encender el equipo"; GroupDescription: "Inicio del sistema:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\NEXORA\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -54,6 +55,8 @@ Name: "{autoprograms}\Desinstalar {#MyAppName}"; Filename: "{app}\{#MyAppUpdater
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; AppUserModelID: "NEXORA.Desktop"
 
 [Registry]
+; Inicio automatico opcional con Windows (se limpia automaticamente al desinstalar)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NEXORA"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
 ; Registrar DisplayName e IconUri para notificaciones limpias de Windows ('NEXORA')
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\NEXORA.Desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "NEXORA"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\NEXORA.Desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\_internal\nexora\resources\branding\nexora.png"; Flags: uninsdeletekey

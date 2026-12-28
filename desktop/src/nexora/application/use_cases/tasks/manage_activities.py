@@ -347,6 +347,56 @@ class ManageActivitiesUseCase:
         self._publish("time_logged", activity_id)
         return act
 
+    def _sync_journey_and_activity_after_instruction_change(
+        self,
+        uow: UnitOfWorkPort,
+        *,
+        jornada_id: int,
+        total_ins: int,
+        done_ins: int,
+        journey_estado_str: str,
+        actividad_id: int,
+        activity_estado_str: str,
+        completada: bool,
+        auto_start_activity: bool,
+    ) -> None:
+        if completada:
+            if total_ins > 0 and done_ins == total_ins:
+                if journey_estado_str != JourneyStatus.COMPLETADA.value:
+                    uow.tasks_repo.update_journey_state(
+                        jornada_id,
+                        JourneyStatus.COMPLETADA,
+                        origin=StateChangeOrigin.AUTOMATICO,
+                    )
+            elif journey_estado_str == JourneyStatus.PENDIENTE.value:
+                uow.tasks_repo.update_journey_state(
+                    jornada_id,
+                    JourneyStatus.EN_DESARROLLO,
+                    origin=StateChangeOrigin.AUTOMATICO,
+                )
+        else:
+            if journey_estado_str == JourneyStatus.COMPLETADA.value:
+                new_j_state = (
+                    JourneyStatus.EN_DESARROLLO if done_ins > 0 else JourneyStatus.PENDIENTE
+                )
+                uow.tasks_repo.update_journey_state(
+                    jornada_id,
+                    new_j_state,
+                    origin=StateChangeOrigin.AUTOMATICO,
+                )
+
+        if (
+            completada
+            and auto_start_activity
+            and activity_estado_str == TaskStatus.PENDING.value
+        ):
+            uow.tasks_repo.set_activity_status(
+                actividad_id,
+                TaskStatus.IN_PROGRESS,
+                origin=StateChangeOrigin.AUTOMATICO,
+                nota="Inicio automático al avanzar en una jornada del plan",
+            )
+
     def toggle_instruction(
         self,
         instruction_id: int,
@@ -358,57 +408,49 @@ class ManageActivitiesUseCase:
             _ins, jornada_id, actividad_id = uow.tasks_repo.toggle_instruction(
                 instruction_id, completada
             )
-            act = uow.tasks_repo.get_activity(actividad_id)
-            if act is not None and act.plan is not None:
-                target_j = None
-                for ver in act.plan.versiones:
-                    for j in ver.jornadas:
-                        if j.id == jornada_id:
-                            target_j = j
-                            break
-                if target_j is not None:
-                    total_ins = len(target_j.instrucciones)
-                    done_ins = sum(1 for i in target_j.instrucciones if i.completada)
-                    if completada:
-                        if total_ins > 0 and done_ins == total_ins:
-                            if target_j.estado != JourneyStatus.COMPLETADA:
-                                uow.tasks_repo.update_journey_state(
-                                    jornada_id,
-                                    JourneyStatus.COMPLETADA,
-                                    origin=StateChangeOrigin.AUTOMATICO,
-                                )
-                        elif target_j.estado == JourneyStatus.PENDIENTE:
-                            uow.tasks_repo.update_journey_state(
-                                jornada_id,
-                                JourneyStatus.EN_DESARROLLO,
-                                origin=StateChangeOrigin.AUTOMATICO,
-                            )
-                    else:
-                        if target_j.estado == JourneyStatus.COMPLETADA:
-                            new_j_state = (
-                                JourneyStatus.EN_DESARROLLO
-                                if done_ins > 0
-                                else JourneyStatus.PENDIENTE
-                            )
-                            uow.tasks_repo.update_journey_state(
-                                jornada_id,
-                                new_j_state,
-                                origin=StateChangeOrigin.AUTOMATICO,
-                            )
-            if (
-                completada
-                and auto_start_activity
-                and act is not None
-                and act.estado == TaskStatus.PENDING
-            ):
-                uow.tasks_repo.set_activity_status(
-                    actividad_id,
-                    TaskStatus.IN_PROGRESS,
-                    origin=StateChangeOrigin.AUTOMATICO,
-                    nota="Inicio automático al avanzar en una jornada del plan",
-                )
+            total_ins, done_ins, j_estado, act_id, act_estado = (
+                uow.tasks_repo.get_journey_instruction_summary(jornada_id)
+            )
+            self._sync_journey_and_activity_after_instruction_change(
+                uow,
+                jornada_id=jornada_id,
+                total_ins=total_ins,
+                done_ins=done_ins,
+                journey_estado_str=j_estado,
+                actividad_id=act_id,
+                activity_estado_str=act_estado,
+                completada=bool(completada),
+                auto_start_activity=auto_start_activity,
+            )
             uow.commit()
         self._publish("instruction_toggled", actividad_id)
+        return actividad_id
+
+    def toggle_all_journey_instructions(
+        self,
+        jornada_id: int,
+        completada: bool,
+        *,
+        auto_start_activity: bool = True,
+    ) -> int:
+        """Marca o desmarca todas las instrucciones de una jornada en 1 sola transaccion SQLite."""
+        with self._uow_factory() as uow:
+            total_ins, done_ins, j_estado, actividad_id, act_estado = (
+                uow.tasks_repo.toggle_all_journey_instructions(int(jornada_id), bool(completada))
+            )
+            self._sync_journey_and_activity_after_instruction_change(
+                uow,
+                jornada_id=int(jornada_id),
+                total_ins=total_ins,
+                done_ins=done_ins,
+                journey_estado_str=j_estado,
+                actividad_id=actividad_id,
+                activity_estado_str=act_estado,
+                completada=bool(completada),
+                auto_start_activity=auto_start_activity,
+            )
+            uow.commit()
+        self._publish("journey_instructions_toggled", actividad_id)
         return actividad_id
 
     def set_active_journey(

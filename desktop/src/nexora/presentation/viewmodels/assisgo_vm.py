@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -466,22 +467,118 @@ class AssisGoViewModel(BaseViewModel):
         raw = file_url_or_path.strip()
         if not raw:
             return
-        path = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
-        try:
-            att = self._manage_convs_uc.extract_attachment_context(path)
-            self._attachments.append(att)
-            self.attachmentsChanged.emit()
-            self._notifier.notify(
-                "Adjunto listo para AssisGo",
-                f"Se incorporó «{att.filename}» al próximo mensaje.",
-                NotificationLevel.INFO,
+        self.attachFiles([raw])
+
+    @Slot("QVariantList")
+    def attachFiles(self, file_urls_or_paths: list[Any]) -> None:
+        paths: list[Path] = []
+        for item in file_urls_or_paths:
+            raw = str(item or "").strip()
+            if not raw:
+                continue
+            p = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
+            if p.is_file():
+                paths.append(p)
+        if not paths or self.busy:
+            return
+
+        image_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+        has_image = any(p.suffix.lower() in image_exts for p in paths)
+        loading_msg = (
+            "Leyendo texto de la imagen..."
+            if has_image and len(paths) == 1
+            else (
+                "Procesando imágenes y documentos adjuntos..."
+                if has_image
+                else "Analizando archivo adjunto..."
             )
-        except NexoraError as exc:
+        )
+        self._set_busy(True)
+        self._shell_vm.showLoading(loading_msg, -1)
+
+        def _work() -> tuple[list[AssisGoAttachmentContext], list[str]]:
+            ok_items: list[AssisGoAttachmentContext] = []
+            errs: list[str] = []
+            for p in paths:
+                try:
+                    ok_items.append(self._manage_convs_uc.extract_attachment_context(p))
+                except NexoraError as exc:
+                    errs.append(f"{p.name}: {exc}")
+            return ok_items, errs
+
+        def _on_ok(res: tuple[list[AssisGoAttachmentContext], list[str]]) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            ok_items, errs = res
+            if ok_items:
+                self._attachments.extend(ok_items)
+                self.attachmentsChanged.emit()
+                names = ", ".join(f"«{a.filename}»" for a in ok_items)
+                self._notifier.notify(
+                    "Adjunto listo para AssisGo",
+                    f"Se incorporó {names} al próximo mensaje.",
+                    NotificationLevel.INFO,
+                )
+            if errs:
+                self._notifier.notify(
+                    "No se pudo adjuntar el archivo",
+                    " · ".join(errs),
+                    NotificationLevel.WARNING,
+                )
+
+        def _on_err(err: str) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
             self._notifier.notify(
                 "No se pudo adjuntar el archivo",
-                str(exc),
+                err,
                 NotificationLevel.WARNING,
             )
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    @Slot(result=bool)
+    def pasteFromClipboard(self) -> bool:
+        """Pega imagenes o archivos desde el portapapeles de Windows; devuelve False si es texto normal."""
+        if self._is_streaming or self.busy:
+            return False
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        mime = clipboard.mimeData()
+        if mime is None:
+            return False
+
+        # 1) Priorizar archivos copiados desde el Explorador de Windows (Ctrl+C -> Ctrl+V)
+        if mime.hasUrls():
+            local_files = [
+                u.toLocalFile()
+                for u in mime.urls()
+                if u.isLocalFile() and Path(u.toLocalFile()).is_file()
+            ]
+            if local_files:
+                self.attachFiles(local_files)
+                return True
+
+        # 2) Imagenes copiadas al portapapeles (capturas de pantalla, navegador, etc.)
+        if mime.hasImage():
+            img = clipboard.image()
+            if img.isNull():
+                raw_img = mime.imageData()
+                if raw_img is not None and hasattr(raw_img, "isNull") and not raw_img.isNull():
+                    img = raw_img
+            if img.isNull():
+                pm = clipboard.pixmap()
+                if not pm.isNull():
+                    img = pm.toImage()
+            if not img.isNull():
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                tmp_path = Path(tempfile.gettempdir()) / f"nexora_captura_{stamp}.png"
+                if img.save(str(tmp_path)):
+                    self.attachFile(str(tmp_path))
+                    return True
+
+        return False
 
     @Slot(int)
     def removeAttachment(self, index: int) -> None:

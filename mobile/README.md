@@ -29,6 +29,14 @@
 
 ---
 
+## Modo de uso (previsto para Fases M0–M7)
+
+1. **Instalación y actualizaciones:** instala el APK firmado desde GitHub Releases (`mobile-vX.Y.Z`). Al abrir la app se comprobarán automáticamente nuevas versiones verificadas por `SHA-256` para invocar el instalador nativo de Android.
+2. **Operación offline e IA opcional:** funciona 100 % sin conexión para horarios, tareas, calendario y lectura OCR con **Google ML Kit**. Si deseas usar **AssisGo**, activa **IA en la Nube (BYOK)** en Ajustes con tu proveedor preferido (Gemini, Groq, OpenAI, OpenRouter o Custom).
+3. **Intercambio con Desktop (`.zip`):** en **Ajustes → Respaldo**, importa un archivo `.zip` exportado desde **NEXORA Desktop** para llevar tu horario, tareas y calendario en el bolsillo, o expórtalo de vuelta al PC sin usar almacenamiento en la nube.
+
+---
+
 ## Documentación de referencia
 
 - Plan Maestro de Implementación Mobile (Fases M0–M7): [../PLAN_IMPLEMENTACION_NEXORA_MOBILE.md](../PLAN_IMPLEMENTACION_NEXORA_MOBILE.md)

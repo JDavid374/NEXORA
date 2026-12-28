@@ -113,6 +113,7 @@ class TasksViewModel(BaseViewModel):
 
     tasksChanged = Signal()
     selectionChanged = Signal()
+    instructionStatesChanged = Signal()
     draftExtracted = Signal()
     jumpToCalendarRequested = Signal(str)
     aiEstimateReady = Signal(int, str, str)
@@ -159,6 +160,13 @@ class TasksViewModel(BaseViewModel):
         self._selected_activity_id: int = -1
         self._selected_plan_version_id: int = -1
         self._extracted_draft: dict[str, Any] = {}
+        self._filtered_cards_cache: list[dict[str, Any]] = []
+        self._kanban_pending_cache: list[dict[str, Any]] = []
+        self._kanban_in_progress_cache: list[dict[str, Any]] = []
+        self._kanban_completed_cache: list[dict[str, Any]] = []
+        self._selected_activity_cache: dict[str, Any] = {}
+        self._instruction_completion_map: dict[str, bool] = {}
+        self._journey_state_map: dict[str, str] = {}
 
         for topic in (
             TASKS_UPDATED_EVENT,
@@ -184,7 +192,74 @@ class TasksViewModel(BaseViewModel):
             self._last_sync_date = today_now
             self.refresh()
 
-    def _on_domain_event(self, _evt: DomainEvent) -> None:
+    def _rebuild_filtered_cache(self) -> None:
+        cards = self._filtered_cards()
+        self._filtered_cards_cache = cards
+        self._kanban_pending_cache = [c for c in cards if c["estado"] == TaskStatus.PENDING.value]
+        self._kanban_in_progress_cache = [
+            c for c in cards if c["estado"] == TaskStatus.IN_PROGRESS.value
+        ]
+        self._kanban_completed_cache = [
+            c for c in cards if c["estado"] == TaskStatus.COMPLETED.value
+        ]
+
+    def _rebuild_selection_cache(self) -> None:
+        sel = self._compute_selected_activity()
+        self._selected_activity_cache = sel
+        ins_map: dict[str, bool] = {}
+        j_map: dict[str, str] = {}
+        ver = sel.get("selected_plan_version")
+        if isinstance(ver, dict):
+            for j in ver.get("jornadas") or []:
+                if not isinstance(j, dict):
+                    continue
+                j_map[str(j.get("id"))] = str(j.get("estado") or "")
+                for ins in j.get("instrucciones") or []:
+                    if isinstance(ins, dict):
+                        ins_map[str(ins.get("id"))] = bool(ins.get("completada"))
+        self._instruction_completion_map = ins_map
+        self._journey_state_map = j_map
+
+    def _refresh_single_activity(self, activity_id: int, *, instruction_only: bool = False) -> bool:
+        """Recarga unicamente una actividad puntual en memoria sin re-escanear toda la BD."""
+        updated = self._manage_uc.get_activity(int(activity_id))
+        if updated is None:
+            return False
+        prev_status: TaskStatus | None = None
+        replaced = False
+        new_list: list[Actividad] = []
+        for item in self._all_activities:
+            if item.id == updated.id:
+                prev_status = item.estado
+                new_list.append(updated)
+                replaced = True
+            else:
+                new_list.append(item)
+        if not replaced:
+            return False
+        self._all_activities = new_list
+        self._rebuild_filtered_cache()
+        self._rebuild_selection_cache()
+        self.tasksChanged.emit()
+        if instruction_only and prev_status == updated.estado:
+            # Actualizacion in-place de checkboxes/badges sin destruir ni reconstruir el Repeater QML
+            self.instructionStatesChanged.emit()
+        else:
+            self.selectionChanged.emit()
+            self.instructionStatesChanged.emit()
+        return True
+
+    def _on_domain_event(self, evt: DomainEvent) -> None:
+        action = str(evt.payload.get("action") or "") if isinstance(evt.payload, dict) else ""
+        if (
+            evt.name == TASKS_UPDATED_EVENT
+            and action in ("instruction_toggled", "journey_instructions_toggled")
+        ):
+            aid = evt.payload.get("activity_id")
+            if isinstance(aid, int) and aid > 0 and self._refresh_single_activity(
+                aid, instruction_only=True
+            ):
+                return
         self.refresh()
 
     def reload_from_config(self, config: NexoraConfig) -> None:
@@ -328,22 +403,33 @@ class TasksViewModel(BaseViewModel):
 
     @Property(list, notify=tasksChanged)
     def filteredActivities(self) -> list[dict[str, Any]]:
-        return self._filtered_cards()
+        return self._filtered_cards_cache
 
     @Property(list, notify=tasksChanged)
     def kanbanPending(self) -> list[dict[str, Any]]:
-        return [c for c in self._filtered_cards() if c["estado"] == TaskStatus.PENDING.value]
+        return self._kanban_pending_cache
 
     @Property(list, notify=tasksChanged)
     def kanbanInProgress(self) -> list[dict[str, Any]]:
-        return [c for c in self._filtered_cards() if c["estado"] == TaskStatus.IN_PROGRESS.value]
+        return self._kanban_in_progress_cache
 
     @Property(list, notify=tasksChanged)
     def kanbanCompleted(self) -> list[dict[str, Any]]:
-        return [c for c in self._filtered_cards() if c["estado"] == TaskStatus.COMPLETED.value]
+        return self._kanban_completed_cache
+
+    @Property(dict, notify=instructionStatesChanged)
+    def instructionCompletionMap(self) -> dict[str, bool]:
+        return self._instruction_completion_map
+
+    @Property(dict, notify=instructionStatesChanged)
+    def journeyStateMap(self) -> dict[str, str]:
+        return self._journey_state_map
 
     @Property(dict, notify=selectionChanged)
     def selectedActivity(self) -> dict[str, Any]:
+        return self._selected_activity_cache
+
+    def _compute_selected_activity(self) -> dict[str, Any]:
         act = next((a for a in self._all_activities if a.id == self._selected_activity_id), None)
         if act is None:
             return {}
@@ -527,24 +613,28 @@ class TasksViewModel(BaseViewModel):
     def setSearchQuery(self, q: str) -> None:
         if self._search_query != q:
             self._search_query = q
+            self._rebuild_filtered_cache()
             self.tasksChanged.emit()
 
     @Slot(str)
     def setCategoryFilter(self, cat: str) -> None:
         if self._category_filter != cat:
             self._category_filter = cat
+            self._rebuild_filtered_cache()
             self.tasksChanged.emit()
 
     @Slot(str)
     def setPriorityFilter(self, pri: str) -> None:
         if self._priority_filter != pri:
             self._priority_filter = pri
+            self._rebuild_filtered_cache()
             self.tasksChanged.emit()
 
     @Slot(str)
     def setOverdueFilter(self, ov: str) -> None:
         if self._overdue_filter != ov:
             self._overdue_filter = ov
+            self._rebuild_filtered_cache()
             self.tasksChanged.emit()
 
     @Slot(int)
@@ -555,12 +645,16 @@ class TasksViewModel(BaseViewModel):
             self._selected_plan_version_id = int(act.plan.version_vigente_id)
         else:
             self._selected_plan_version_id = -1
+        self._rebuild_selection_cache()
         self.selectionChanged.emit()
+        self.instructionStatesChanged.emit()
 
     @Slot(int)
     def selectPlanVersion(self, version_id: int) -> None:
         self._selected_plan_version_id = int(version_id)
+        self._rebuild_selection_cache()
         self.selectionChanged.emit()
+        self.instructionStatesChanged.emit()
 
     @Slot()
     def refresh(self) -> None:
@@ -583,8 +677,11 @@ class TasksViewModel(BaseViewModel):
             if first.plan is not None and first.plan.version_vigente_id is not None:
                 self._selected_plan_version_id = int(first.plan.version_vigente_id)
 
+        self._rebuild_filtered_cache()
+        self._rebuild_selection_cache()
         self.tasksChanged.emit()
         self.selectionChanged.emit()
+        self.instructionStatesChanged.emit()
 
     # --- Extraccion offline "Desde archivo" ---
 
@@ -1223,30 +1320,12 @@ class TasksViewModel(BaseViewModel):
     def toggleAllJourneyInstructions(self, jornada_id: int, completada: bool) -> None:
         if not self._guard_current_version("modificar instrucciones"):
             return
-        selected = self.selectedActivity
-        version = selected.get("selected_plan_version") if isinstance(selected, dict) else None
-        if not isinstance(version, dict):
-            return
-        target_state = bool(completada)
-        instruction_ids: list[int] = []
-        for journey in version.get("jornadas") or []:
-            if not isinstance(journey, dict):
-                continue
-            if int(journey.get("id") or 0) == int(jornada_id):
-                for ins in journey.get("instrucciones") or []:
-                    if isinstance(ins, dict) and bool(ins.get("completada")) != target_state:
-                        instruction_ids.append(int(ins["id"]))
-                break
-        if not instruction_ids:
-            return
         try:
-            auto_start = bool(self._config.tasks.auto_start_on_first_session)
-            for ins_id in instruction_ids:
-                self._manage_uc.toggle_instruction(
-                    ins_id,
-                    target_state,
-                    auto_start_activity=auto_start,
-                )
+            self._manage_uc.toggle_all_journey_instructions(
+                int(jornada_id),
+                bool(completada),
+                auto_start_activity=bool(self._config.tasks.auto_start_on_first_session),
+            )
         except Exception as exc:
             self._notifier.notify("Error en instrucciones", str(exc), NotificationLevel.ERROR)
 

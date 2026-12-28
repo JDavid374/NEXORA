@@ -263,6 +263,14 @@ def test_packaging_artifacts_and_portable_ocr_resolution() -> None:
     assert "UninstallString" in iss
     assert "--mode uninstall" in iss
     assert "NEXORA.Desktop" in iss
+    assert 'Name: "autostart"' in iss
+    assert r"Software\Microsoft\Windows\CurrentVersion\Run" in iss
+
+    from nexora.infrastructure.system.windows_autostart import resolve_autostart_command
+
+    cmd_preview = resolve_autostart_command(Path("C:/Apps/NEXORA/NEXORA.exe"))
+    assert "NEXORA.exe" in cmd_preview
+    assert NexoraConfig().notifications.start_with_windows is False
 
     assert (PACKAGING_DIR / "THIRD_PARTY_LICENSES.txt").is_file()
     assert (PACKAGING_DIR / "build_windows.ps1").is_file()

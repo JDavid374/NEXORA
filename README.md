@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.4.0%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.4.0" /></a>
+  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.4.1%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.4.1" /></a>
   <a href="mobile/"><img src="https://img.shields.io/badge/Mobile-Planificado%20(Flutter%20%C2%B7%20Android)-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Mobile Flutter" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20(Migraci%C3%B3n%200017)-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
 </p>
@@ -17,7 +17,7 @@
 
 ---
 
-## Vista previa (NEXORA Desktop v1.4.0)
+## Vista previa (NEXORA Desktop v1.4.1)
 
 | Modo oscuro | Modo claro |
 |---|---|
@@ -29,22 +29,48 @@
 
 | Carpeta | Plataforma / Propósito | Estado actual | Tags de Release |
 |---|---|---|---|
-| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.4.0** (Fases 0–8 completadas, con instalador propio `NEXORA-Setup.exe`) | `desktop-vX.Y.Z` |
-| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras v1.4.0 de Desktop) | `mobile-vX.Y.Z` |
+| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.4.1** (Fases 0–8 completadas + mejoras post-Fase 8) | `desktop-vX.Y.Z` |
+| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras v1.4.1 de Desktop) | `mobile-vX.Y.Z` |
 | [`shared/`](shared/) | Activos maestros de marca (`branding/`) y contrato de interoperabilidad SQLite + `.zip` (`contracts/`) | Activo | Compartido |
 | [`docs/`](docs/) | Capturas, auditorías, presentación ejecutiva, registros de regularización y licencias de terceros | Activo | — |
 
 ---
 
-## Módulos de NEXORA Desktop (`v1.4.0` · Fases 0–8)
+## Módulos de NEXORA Desktop (`v1.4.1` · Fases 0–8)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
 - **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, selectores visuales de fecha y hora, excepciones y **edición/eliminación local de eventos propios y externos** (con protección automática para que futuras sincronizaciones no sobrescriban tus cambios).
-- **Tasks (SIGA):** Actividades editables (con fecha/hora sincronizada al calendario) y adjuntos gestionados, extracción offline de documentos, planes de desarrollo versionados por etapas/jornadas (con marcado masivo bidireccional por jornada), reorganización en 12 pasos sin pérdida de progreso ni historial y exportación PDF.
+- **Tasks (SIGA):** Actividades editables (con fecha/hora sincronizada al calendario) y adjuntos gestionados, extracción offline de documentos, planes de desarrollo versionados por etapas/jornadas (con **marcado individual y masivo instantáneo** en el sitio), reorganización en 12 pasos sin pérdida de progreso ni historial y exportación PDF.
 - **Intelligence (Fase 5):** 8 reglas de recomendaciones proactivas 100 % offline, analítica semanal de productividad, simulador *What-If* en memoria (0 mutaciones hasta aprobación) e IA desacoplada en 3 modos exclusivos en Desktop (**Desactivada**, **IA Local `llama.cpp` + `Qwen 2.5 GGUF`** —más limitada en razonamiento y velocidad al ejecutarse en CPU— o **IA en la Nube BYOK** con Gemini/Groq gratuitos destacados, OpenAI, OpenRouter y Custom).
-- **Sync y Segundo Plano (Fase 6 · sin OAuth):** Suscripciones remotas `.ics`/`webcal://` HTTPS con privacidad Zero-Leak en `keyring`, protección anti-SSRF/DNS pinning, caché `ETag`/`304`, exportación RFC 5545 (`Mi Calendario - NEXORA.ics`), bandeja del sistema con cierre limpio y notificaciones nativas de Windows identificadas como **NEXORA**.
-- **NEXORA AssisGo (Fase 7):** Asistente conversacional transversal (drawer `Tab`/`Ctrl+J` y vista completa) con streaming SSE, Markdown nativo, menú contextual con clic derecho (*Copiar*, *Editar y reenviar*, *Reenviar*), títulos generados automáticamente, exportación/importación (`.html` y `.nexora-chat`), timestamps en zona horaria local, 12 herramientas de lectura local y 11 de escritura con tarjetas **Antes/Después**, reclamación atómica, idempotencia de extremo a extremo, protección *anti-stale* y recibos de auditoría.
-- **Distribución, OCR portable y Tutoriales (Fase 8):** Instalador, actualizador y desinstalador gráficos propios (`NEXORA-Setup.exe` / `NEXORA-Updater.exe`) con diseño diagonal, preservación selectiva de datos al desinstalar, auto-actualización verificada por **SHA-256** filtrando tags `desktop-v*`, **Tesseract OCR portable** incluido de fábrica y sistema de **tutoriales interactivos** por módulo con lenguaje 100 % natural.
+- **Sync y Segundo Plano (Fase 6 · sin OAuth):** Suscripciones remotas `.ics`/`webcal://` HTTPS con privacidad Zero-Leak en `keyring`, protección anti-SSRF/DNS pinning, caché `ETag`/`304`, exportación RFC 5545 (`Mi Calendario - NEXORA.ics`), bandeja del sistema con cierre limpio, notificaciones nativas identificadas como **NEXORA** e **inicio automático opcional con Windows**.
+- **NEXORA AssisGo (Fase 7):** Asistente conversacional transversal (drawer `Tab`/`Ctrl+J` y vista completa) con streaming SSE, Markdown nativo, **adjuntos por Drag & Drop, pegar con `Ctrl+V` (imágenes y archivos del Explorador)** y procesamiento OCR en segundo plano con modal de carga, menú contextual con clic derecho (*Copiar*, *Editar y reenviar*, *Reenviar*), títulos generados automáticamente, exportación/importación (`.html` y `.nexora-chat`), timestamps locales, 12 herramientas de lectura local y 11 de escritura con tarjetas **Antes/Después**, reclamación atómica, idempotencia de extremo a extremo, protección *anti-stale* y recibos de auditoría.
+- **Distribución, OCR portable y Tutoriales (Fase 8):** Instalador, actualizador y desinstalador gráficos propios (`NEXORA-Setup.exe` / `NEXORA-Updater.exe`) con diseño diagonal, opción de inicio automático con Windows, preservación selectiva de datos al desinstalar, auto-actualización verificada por **SHA-256** filtrando tags `desktop-v*`, **Tesseract OCR portable** incluido de fábrica y sistema de **tutoriales interactivos** por módulo con lenguaje 100 % natural.
+
+---
+
+## Modo de uso
+
+### NEXORA Desktop (Windows 10/11)
+1. **Primera apertura y tutoriales:** Instala NEXORA con `NEXORA-Setup.exe` (o ejecútala desde código fuente). Al entrar por primera vez a cada módulo verás una guía visual interactiva con lenguaje natural que puedes seguir, omitir o repetir.
+2. **Planner (Horarios y Calendario):**
+   - Ve a **Planner → Creación de horario** para importar la oferta académica en PDF, elegir tus asignaturas y generar combinaciones óptimas sin cruces.
+   - Guarda tu horario como *Planificado* o *Matriculado* y revísalo en **Mi horario** o en **Calendario**.
+   - En **Calendario**, pulsa **«+ Nuevo evento»** (con selectores visuales de fecha y hora) o haz clic en cualquier evento propio o externo para editarlo, reprogramarlo o eliminarlo.
+3. **Tasks (Actividades y Planes de Desarrollo):**
+   - Registra actividades manualmente o desde un archivo guía (PDF, DOCX, imagen o texto).
+   - Genera un **Plan de desarrollo** por etapas y jornadas; marca el progreso individual o con **«Marcar todas como completadas»** y usa **«Reorganizar plan»** si cambia tu disponibilidad o la fecha de entrega.
+4. **Sync (Calendarios externos y segundo plano):**
+   - En **Sync**, pega el enlace privado `.ics` de Google Calendar o Outlook para mantener tu disponibilidad actualizada automáticamente sin iniciar sesión con OAuth.
+   - Activa los recordatorios locales y, si lo deseas, **«Iniciar automáticamente con Windows»** en **Configuración**.
+5. **Intelligence y AssisGo:**
+   - Revisa tus recomendaciones offline, analítica semanal y el simulador *What-If* en **Intelligence**.
+   - Abre **AssisGo** desde el botón superior derecho o con `Tab` / `Ctrl+J`. Puedes adjuntar documentos o imágenes con el botón **`+`**, **arrastrándolos sobre el chat** o **pegándolos con `Ctrl+V`** (tanto capturas de pantalla como archivos copiados del Explorador).
+
+### NEXORA Mobile (Android — Planificado)
+Cuando se publique la primera versión de `NEXORA Mobile` (`mobile-vX.Y.Z`):
+1. Instala el APK descargado desde GitHub Releases. Al abrir la app se comprobarán actualizaciones automáticamente mediante verificación `SHA-256`.
+2. Configura opcionalmente **IA en la Nube (BYOK)** en Ajustes o usa la app **100 % offline** (incluyendo lectura OCR en el dispositivo con Google ML Kit).
+3. Para sincronizar tus datos entre PC y móvil sin usar la nube, exporta un respaldo `.zip` desde **Configuración** en Desktop e impórtalo en **NEXORA Mobile** (y viceversa).
 
 ---
 

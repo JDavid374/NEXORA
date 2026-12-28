@@ -828,7 +828,7 @@ Item {
                     TextArea {
                         id: promptInput
                         objectName: "assisgoPromptInput"
-                        placeholderText: "Pregúntale a AssisGo… (Enter envía · Shift+Enter nueva línea)"
+                        placeholderText: "Pregúntale a AssisGo… (Enter envía · Ctrl+V pega imagen · Arrastra archivos)"
                         placeholderTextColor: Theme.textSecondary
                         color: Theme.textPrimary
                         font.family: Theme.fontBody
@@ -840,6 +840,16 @@ Item {
                         rightPadding: 4
                         wrapMode: TextArea.Wrap
                         background: Item {}
+                        Keys.priority: Keys.BeforeItem
+                        Keys.onPressed: function(event) {
+                            var isPaste = event.matches(StandardKey.Paste)
+                                          || ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V)
+                            if (isPaste) {
+                                if (assisgoVm.pasteFromClipboard()) {
+                                    event.accepted = true
+                                }
+                            }
+                        }
                         Keys.onReturnPressed: function(event) {
                             if (event.modifiers & Qt.ShiftModifier) {
                                 event.accepted = false
@@ -862,6 +872,84 @@ Item {
                         } else {
                             panel.sendCurrentPrompt()
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Zona de arrastrar y soltar archivos o imagenes directamente sobre el chat
+    DropArea {
+        id: chatDropArea
+        anchors.fill: parent
+        enabled: assisgoVm.aiEnabled && !assisgoVm.isStreaming && !assisgoVm.busy
+        onEntered: function(drag) {
+            if (drag.hasUrls) {
+                drag.accept(Qt.CopyAction)
+            } else {
+                drag.accepted = false
+            }
+        }
+        onDropped: function(drop) {
+            if (drop.hasUrls) {
+                var urls = []
+                for (var i = 0; i < drop.urls.length; i++) {
+                    urls.push(drop.urls[i].toString())
+                }
+                if (urls.length > 0) {
+                    assisgoVm.attachFiles(urls)
+                }
+                drop.acceptProposedAction()
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 8
+            visible: chatDropArea.containsDrag
+            radius: Theme.radiusLg
+            color: Qt.rgba(Theme.surfaceElevated.r, Theme.surfaceElevated.g, Theme.surfaceElevated.b, 0.94)
+            border.width: 2
+            border.color: Theme.primary
+            z: 50
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, 320)
+                height: dropLabelCol.implicitHeight + 28
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.width: 1
+                border.color: Theme.primary
+
+                ColumnLayout {
+                    id: dropLabelCol
+                    anchors.centerIn: parent
+                    width: parent.width - 24
+                    spacing: 6
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "📎"
+                        font.pixelSize: 30
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "Suelta aquí tu imagen o documento"
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "Se adjuntará automáticamente a tu próximo mensaje"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
                     }
                 }
             }

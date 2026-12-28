@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from nexora.application.services.event_bus import DomainEvent
 from nexora.application.use_cases.calendar.manage_calendar_events import CALENDAR_UPDATED_EVENT
@@ -92,9 +92,21 @@ class DashboardViewModel(BaseViewModel):
             ):
                 self._event_bus.subscribe(topic, self._on_domain_event)
 
+        self._deferred_refresh_timer = QTimer(self)
+        self._deferred_refresh_timer.setSingleShot(True)
+        self._deferred_refresh_timer.setInterval(400)
+        self._deferred_refresh_timer.timeout.connect(self.refresh)
+
         self.refresh()
 
-    def _on_domain_event(self, _evt: DomainEvent) -> None:
+    def _on_domain_event(self, evt: DomainEvent) -> None:
+        action = str(evt.payload.get("action") or "") if isinstance(evt.payload, dict) else ""
+        if (
+            evt.name == TASKS_UPDATED_EVENT
+            and action in ("instruction_toggled", "journey_instructions_toggled")
+        ):
+            self._deferred_refresh_timer.start()
+            return
         self.refresh()
 
     @Property(str, notify=dashboardDataChanged)

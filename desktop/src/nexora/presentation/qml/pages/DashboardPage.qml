@@ -45,7 +45,7 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "v1.4.0"
+                text: "v1.4.1"
                 tone: Theme.syncAccent
             }
 
@@ -121,7 +121,7 @@ ScrollView {
                 spacing: 10
 
                 NexoraBadge {
-                    text: (typeof syncVm !== "undefined" && syncVm) ? syncVm.dashboardStatusBadge : "Sync"
+                    text: (typeof syncVm !== "undefined" && syncVm && syncVm.dashboardStatusBadge) ? syncVm.dashboardStatusBadge : "Sync"
                     tone: (typeof syncVm !== "undefined" && syncVm && syncVm.hasErrorSubscriptions)
                           ? Theme.error
                           : ((typeof syncVm !== "undefined" && syncVm && syncVm.hasActiveSubscriptions) ? Theme.success : Theme.syncAccent)
@@ -129,7 +129,7 @@ ScrollView {
 
                 Text {
                     Layout.fillWidth: true
-                    text: (typeof syncVm !== "undefined" && syncVm) ? syncVm.dashboardStatusSummary : ""
+                    text: (typeof syncVm !== "undefined" && syncVm && syncVm.dashboardStatusSummary) ? syncVm.dashboardStatusSummary : ""
                     font.family: Theme.fontBody
                     font.pixelSize: 12
                     color: Theme.textSecondary
@@ -137,10 +137,10 @@ ScrollView {
                 }
 
                 NexoraButton {
-                    visible: typeof syncVm !== "undefined" && syncVm !== null && (syncVm.hasActiveSubscriptions || syncVm.hasErrorSubscriptions)
+                    visible: typeof syncVm !== "undefined" && syncVm !== null && Boolean(syncVm.hasActiveSubscriptions || syncVm.hasErrorSubscriptions)
                     text: "Sincronizar"
                     variant: "secondary"
-                    enabled: typeof syncVm !== "undefined" && syncVm !== null && !syncVm.busy
+                    enabled: typeof syncVm !== "undefined" && syncVm !== null && !Boolean(syncVm.busy)
                     onClicked: syncVm.syncAllNow()
                 }
 

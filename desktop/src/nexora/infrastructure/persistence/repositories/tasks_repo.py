@@ -927,6 +927,68 @@ class TasksRepository:
             actividad_id,
         )
 
+    def get_journey_instruction_summary(
+        self,
+        jornada_id: int,
+    ) -> tuple[int, int, str, int, str]:
+        """Consulta ligera de conteo de instrucciones y estados de jornada/actividad sin hidratar todo el plan."""
+        jrow = self._session.scalar(
+            select(JornadaPlanORM)
+            .where(JornadaPlanORM.id == int(jornada_id))
+            .options(
+                selectinload(JornadaPlanORM.instrucciones),
+                selectinload(JornadaPlanORM.version_plan)
+                .selectinload(VersionPlanORM.plan)
+                .selectinload(PlanDesarrolloORM.actividad),
+            )
+        )
+        if jrow is None:
+            raise PersistenceError(f"Jornada #{jornada_id} no encontrada.")
+        total_ins = len(jrow.instrucciones)
+        done_ins = sum(1 for i in jrow.instrucciones if i.completada)
+        act_row = jrow.version_plan.plan.actividad
+        return (
+            total_ins,
+            done_ins,
+            str(jrow.estado),
+            int(act_row.id),
+            str(act_row.estado),
+        )
+
+    def toggle_all_journey_instructions(
+        self,
+        jornada_id: int,
+        completada: bool,
+    ) -> tuple[int, int, str, int, str]:
+        """Marca o desmarca en lote todas las instrucciones de una jornada en una sola operacion."""
+        jrow = self._session.scalar(
+            select(JornadaPlanORM)
+            .where(JornadaPlanORM.id == int(jornada_id))
+            .options(
+                selectinload(JornadaPlanORM.instrucciones),
+                selectinload(JornadaPlanORM.version_plan)
+                .selectinload(VersionPlanORM.plan)
+                .selectinload(PlanDesarrolloORM.actividad),
+            )
+        )
+        if jrow is None:
+            raise PersistenceError(f"Jornada #{jornada_id} no encontrada.")
+        self._assert_version_is_current(jrow.version_plan, "modificar instrucciones")
+        target = bool(completada)
+        for ins in jrow.instrucciones:
+            ins.completada = target
+        self._session.flush()
+        total_ins = len(jrow.instrucciones)
+        done_ins = total_ins if target else 0
+        act_row = jrow.version_plan.plan.actividad
+        return (
+            total_ins,
+            done_ins,
+            str(jrow.estado),
+            int(act_row.id),
+            str(act_row.estado),
+        )
+
     def add_stage(
         self,
         actividad_id: int,

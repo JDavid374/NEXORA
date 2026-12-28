@@ -343,6 +343,17 @@ class TasksRepositoryPort(Protocol):
         completada: bool,
     ) -> tuple[InstruccionPlan, int, int]: ...
 
+    def toggle_all_journey_instructions(
+        self,
+        jornada_id: int,
+        completada: bool,
+    ) -> tuple[int, int, str, int, str]: ...
+
+    def get_journey_instruction_summary(
+        self,
+        jornada_id: int,
+    ) -> tuple[int, int, str, int, str]: ...
+
     def add_stage(
         self,
         actividad_id: int,

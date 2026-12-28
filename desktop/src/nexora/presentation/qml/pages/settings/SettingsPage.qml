@@ -1155,6 +1155,32 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 10
                     Text {
+                        text: "Iniciar automáticamente con Windows:"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                        Layout.preferredWidth: 240
+                    }
+                    Switch {
+                        checked: settingsVm.startWithWindows
+                        onToggled: settingsVm.setStartWithWindows(checked)
+                    }
+                    Text {
+                        text: settingsVm.startWithWindows
+                              ? "NEXORA se abrirá automáticamente al encender el equipo"
+                              : "Desactivado (solo se abre manualmente)"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Text {
                         text: "Minimizar a la bandeja al cerrar (X):"
                         font.family: Theme.fontBody
                         font.pixelSize: 13

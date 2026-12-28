@@ -325,6 +325,7 @@ class InstallerBridge(QObject):
         *,
         create_desktop_icon: bool = True,
         create_startmenu_icon: bool = True,
+        enable_autostart: bool = False,
         auto_launch: bool = False,
     ) -> None:
         try:
@@ -346,6 +347,7 @@ class InstallerBridge(QObject):
                 tasks = [
                     "desktopicon" if create_desktop_icon else "!desktopicon",
                     "startmenuicon" if create_startmenu_icon else "!startmenuicon",
+                    "autostart" if enable_autostart else "!autostart",
                 ]
                 cmd.append(f"/TASKS={','.join(tasks)}")
 
@@ -378,8 +380,13 @@ class InstallerBridge(QObject):
                 error=str(exc),
             )
 
-    @Slot(bool, bool)
-    def runInstall(self, create_desktop_icon: bool, create_startmenu_icon: bool) -> None:
+    @Slot(bool, bool, bool)
+    def runInstall(
+        self,
+        create_desktop_icon: bool,
+        create_startmenu_icon: bool,
+        enable_autostart: bool = False,
+    ) -> None:
         if self._busy or self._done or self._mode != "install":
             return
         self._busy = True
@@ -392,6 +399,7 @@ class InstallerBridge(QObject):
             kwargs={
                 "create_desktop_icon": bool(create_desktop_icon),
                 "create_startmenu_icon": bool(create_startmenu_icon),
+                "enable_autostart": bool(enable_autostart),
                 "auto_launch": False,
             },
             daemon=True,
