@@ -167,6 +167,37 @@ class AssisGoRepository:
         self._session.flush()
         return True
 
+    def delete_messages_from(
+        self,
+        conversation_id: int,
+        from_message_id: int,
+    ) -> int:
+        """Elimina el mensaje indicado y todos los posteriores de la conversacion."""
+        cid = int(conversation_id)
+        mid = int(from_message_id)
+        stmt = (
+            select(MensajeConversacionORM)
+            .where(
+                MensajeConversacionORM.conversacion_id == cid,
+                MensajeConversacionORM.id >= mid,
+            )
+            .order_by(MensajeConversacionORM.id.desc())
+        )
+        rows = list(self._session.scalars(stmt).all())
+        if not rows:
+            return 0
+        deleted_ids = {int(r.id) for r in rows}
+        op_stmt = select(OperacionAsistenteORM).where(
+            OperacionAsistenteORM.conversacion_id == cid,
+            OperacionAsistenteORM.mensaje_id.in_(deleted_ids),
+        )
+        for op_row in self._session.scalars(op_stmt).all():
+            op_row.mensaje_id = None
+        for msg_row in rows:
+            self._session.delete(msg_row)
+        self._session.flush()
+        return len(rows)
+
     def add_message(self, message: MensajeConversacion) -> MensajeConversacion:
         conv = self._session.get(ConversacionORM, int(message.conversacion_id))
         if conv is None:

@@ -121,12 +121,7 @@ Window {
 
     onXChanged: persistCurrentGeometry()
     onYChanged: persistCurrentGeometry()
-    onWidthChanged: {
-        persistCurrentGeometry()
-        if (width < 1260 && !appShell.sidebarCollapsed) {
-            appShell.setSidebarCollapsed(true)
-        }
-    }
+    onWidthChanged: persistCurrentGeometry()
     onHeightChanged: persistCurrentGeometry()
 
     // Window listener: al pulsar X minimiza a bandeja si esta habilitado, o muestra el dialogo de salida
@@ -181,9 +176,50 @@ Window {
         onActivated: {
             if (appShell.assisgoDrawerOpen) {
                 appShell.toggleAssisGoDrawer()
+            } else if (tutorialOverlay.active) {
+                tutorialOverlay.skip()
             } else {
                 exitDialog.requestExit()
             }
+        }
+    }
+
+    property string _pendingTutorialModule: ""
+
+    function isTutorialValidForCurrentModule(key) {
+        var cur = appRouter.currentModule
+        return key === cur || key.indexOf(cur + "_") === 0
+    }
+
+    Timer {
+        id: tutorialTriggerTimer
+        interval: 320
+        repeat: false
+        onTriggered: {
+            var pending = rootWindow._pendingTutorialModule
+            if (pending.length === 0)
+                return
+            if (appShell.loadingVisible || exitDialog.isOpen)
+                return
+            if (!rootWindow.isTutorialValidForCurrentModule(pending))
+                return
+            if (appShell.shouldShowTutorial(pending)) {
+                tutorialOverlay.startForModule(pending)
+            }
+            rootWindow._pendingTutorialModule = ""
+        }
+    }
+
+    function scheduleModuleTutorial(tutorialKey) {
+        tutorialTriggerTimer.stop()
+        if (tutorialOverlay.active && tutorialOverlay.activeModule !== tutorialKey) {
+            tutorialOverlay.dismissWithoutSaving()
+        }
+        if (appShell.shouldShowTutorial(tutorialKey)) {
+            _pendingTutorialModule = tutorialKey
+            tutorialTriggerTimer.restart()
+        } else {
+            _pendingTutorialModule = ""
         }
     }
 
@@ -203,6 +239,7 @@ Window {
         } else {
             contentStack.replace(comp)
         }
+        scheduleModuleTutorial(moduleId)
     }
 
     Connections {
@@ -216,6 +253,22 @@ Window {
         target: appShell
         function onToastRequested(title, message, level) {
             toastHost.enqueue(title, message, level)
+        }
+        function onTutorialRequested(tutorialKey) {
+            if (tutorialKey === "assisgo") {
+                if (appShell.shouldShowTutorial("assisgo")) {
+                    assisgoIntroCard.active = true
+                }
+                return
+            }
+            if (rootWindow.isTutorialValidForCurrentModule(tutorialKey)) {
+                rootWindow.scheduleModuleTutorial(tutorialKey)
+            }
+        }
+        function onAssisgoDrawerOpenChanged() {
+            if (appShell.assisgoDrawerOpen && appShell.shouldShowTutorial("assisgo")) {
+                assisgoIntroCard.active = true
+            }
         }
     }
 
@@ -232,6 +285,7 @@ Window {
         spacing: 0
 
         NexoraSidebar {
+            objectName: "tutorialSidebar"
             Layout.fillHeight: true
             collapsed: appShell.sidebarCollapsed
             currentModule: appRouter.currentModule
@@ -248,6 +302,7 @@ Window {
             spacing: 0
 
             NexoraTopBar {
+                objectName: "tutorialTopBar"
                 Layout.fillWidth: true
                 moduleTitle: appRouter.currentTitle
                 dateText: appShell.todayFormatted
@@ -303,6 +358,25 @@ Window {
         }
     }
 
+    // Ventanita flotante sin oscurecer pantalla al abrir AssisGo por primera vez
+    NexoraAssisGoIntroCard {
+        id: assisgoIntroCard
+        drawerOpen: appShell.assisgoDrawerOpen
+        onAcknowledged: appShell.markTutorialCompleted("assisgo")
+    }
+
+    // Guia interactiva paso a paso por modulo (se muestra solo la primera vez que se entra)
+    NexoraTutorialOverlay {
+        id: tutorialOverlay
+        searchRoot: mainShellRow
+        onTutorialFinished: function(moduleKey) {
+            appShell.markTutorialCompleted(moduleKey)
+        }
+        onTutorialSkipped: function(moduleKey) {
+            appShell.markTutorialCompleted(moduleKey)
+        }
+    }
+
     // Tarjeta rectangular flotante arriba a la derecha (0.5s EaseIn ↓ + 2.0s + 0.5s EaseOut ↑)
     NexoraToastHost {
         id: toastHost
@@ -314,6 +388,127 @@ Window {
         visible: appShell.loadingVisible
         message: appShell.loadingMessage
         progress: appShell.loadingProgress
+    }
+
+    Connections {
+        target: settingsVm
+        function onUpdateDialogRequested() {
+            updateAvailablePopup.open()
+        }
+    }
+
+    // Dialogo de nueva version disponible (GitHub Releases desktop-v*)
+    NexoraPopup {
+        id: updateAvailablePopup
+        parent: Overlay.overlay
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: 460
+        padding: 22
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.primary
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            RowLayout {
+                Layout.fillWidth: true
+                NexoraBadge {
+                    text: "Nueva versión disponible"
+                    tone: Theme.primary
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: "v" + settingsVm.latestVersionLabel
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    font.weight: Font.Bold
+                    color: Theme.textPrimary
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Hay una nueva versión de NEXORA lista para descargar e instalar. Tus horarios, tareas, preferencias y claves guardadas se conservarán intactos."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+                visible: settingsVm.latestReleaseNotes.length > 0
+                Layout.fillWidth: true
+                implicitHeight: Math.min(140, notesTxt.implicitHeight + 16)
+                radius: Theme.radiusSm
+                color: Theme.surfaceSecondary
+                border.width: 1
+                border.color: Theme.border
+                clip: true
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    clip: true
+                    Text {
+                        id: notesTxt
+                        width: parent.width
+                        text: settingsVm.latestReleaseNotes
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        color: Theme.textPrimary
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            ProgressBar {
+                visible: settingsVm.downloadingUpdate
+                Layout.fillWidth: true
+                from: 0
+                to: 100
+                value: settingsVm.updateDownloadProgress
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                NexoraButton {
+                    text: "Omitir esta versión"
+                    variant: "ghost"
+                    enabled: !settingsVm.downloadingUpdate
+                    onClicked: {
+                        settingsVm.skipUpdateVersion()
+                        updateAvailablePopup.close()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                NexoraButton {
+                    text: "Más tarde"
+                    variant: "secondary"
+                    enabled: !settingsVm.downloadingUpdate
+                    onClicked: updateAvailablePopup.close()
+                }
+
+                NexoraButton {
+                    text: settingsVm.downloadingUpdate ? "Descargando..." : "Actualizar ahora"
+                    variant: "primary"
+                    enabled: !settingsVm.downloadingUpdate
+                    onClicked: settingsVm.downloadAndLaunchUpdater()
+                }
+            }
+        }
     }
 
     // Dialogo de confirmacion de salida + cierre controlado de 1 segundo

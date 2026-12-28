@@ -492,6 +492,12 @@ class EventoCalendarioORM(Base):
     recurrence_instance_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     external_uid: Mapped[str | None] = mapped_column(String(255), nullable=True)
     color_hex: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    editado_localmente: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    eliminado_localmente: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
     creado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

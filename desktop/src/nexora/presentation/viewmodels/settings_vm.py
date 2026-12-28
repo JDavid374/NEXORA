@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
+from nexora import __version__
 from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.domain.enums.domain_enums import NotificationLevel
 from nexora.infrastructure.configuration.manager import ConfigManager
@@ -20,13 +23,20 @@ from nexora.infrastructure.persistence.database.backup_archive import (
     create_integral_backup_zip,
     restore_integral_backup_zip,
 )
+from nexora.infrastructure.updates.github_updater import (
+    GitHubReleasesUpdater,
+    ReleaseInfo,
+    UpdateCheckResult,
+)
 from nexora.presentation.viewmodels.base_viewmodel import BaseViewModel, WorkerPool
 
 
 class SettingsViewModel(BaseViewModel):
-    """Gestiona preferencias de apariencia, carga diaria, rutas y respaldo manual WAL."""
+    """Gestiona preferencias de apariencia, carga diaria, rutas, respaldos y actualizaciones."""
 
     settingsChanged = Signal()
+    updatesStateChanged = Signal()
+    updateDialogRequested = Signal()
 
     def __init__(
         self,
@@ -48,6 +58,12 @@ class SettingsViewModel(BaseViewModel):
         self._event_bus = event_bus
         self._on_reset_callback = on_reset_callback
         self._on_restore_backup_callback = on_restore_backup_callback
+        self._updater = GitHubReleasesUpdater()
+        self._checking_updates = False
+        self._downloading_update = False
+        self._update_download_progress = 0
+        self._latest_release: ReleaseInfo | None = None
+        self._update_available = False
 
     def _emit_daily_load_updated(self) -> None:
         self.settingsChanged.emit()
@@ -409,6 +425,219 @@ class SettingsViewModel(BaseViewModel):
         self.settingsChanged.emit()
         if self._event_bus is not None:
             self._event_bus.publish(DomainEvent(name="settings.notifications_updated", payload={}))
+
+    @Property(str, constant=True)
+    def appVersion(self) -> str:
+        return __version__
+
+    @Property(bool, notify=settingsChanged)
+    def autoUpdateCheckEnabled(self) -> bool:
+        return bool(self._config.updates.auto_check_enabled)
+
+    @Property(bool, notify=updatesStateChanged)
+    def checkingUpdates(self) -> bool:
+        return self._checking_updates
+
+    @Property(bool, notify=updatesStateChanged)
+    def downloadingUpdate(self) -> bool:
+        return self._downloading_update
+
+    @Property(int, notify=updatesStateChanged)
+    def updateDownloadProgress(self) -> int:
+        return self._update_download_progress
+
+    @Property(bool, notify=updatesStateChanged)
+    def updateAvailable(self) -> bool:
+        return self._update_available
+
+    @Property(str, notify=updatesStateChanged)
+    def latestVersionLabel(self) -> str:
+        return self._latest_release.version if self._latest_release is not None else ""
+
+    @Property(str, notify=updatesStateChanged)
+    def latestReleaseNotes(self) -> str:
+        return self._latest_release.release_notes if self._latest_release is not None else ""
+
+    @Slot(bool)
+    def setAutoUpdateCheckEnabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._config.updates.auto_check_enabled == val:
+            return
+        self._config.updates.auto_check_enabled = val
+        self._config_manager.save(self._config)
+        self.settingsChanged.emit()
+
+    def apply_startup_update_result(self, result: UpdateCheckResult) -> None:
+        """Registra el resultado de la comprobacion silenciosa realizada en el Splash."""
+        if result.checked:
+            self._config.updates.last_check_utc = datetime.now(UTC).isoformat()
+            self._config_manager.save(self._config)
+        self._latest_release = result.latest_release
+        self._update_available = bool(result.update_available and result.latest_release is not None)
+        self.updatesStateChanged.emit()
+        if self._update_available:
+            self.updateDialogRequested.emit()
+
+    @Slot()
+    def checkForUpdatesNow(self) -> None:
+        """Comprueba manualmente si hay una nueva version `desktop-v*` en GitHub Releases."""
+        if self._checking_updates or self._downloading_update:
+            return
+        self._checking_updates = True
+        self.updatesStateChanged.emit()
+
+        def _work() -> UpdateCheckResult:
+            return self._updater.check_for_updates(
+                current_version=__version__,
+                skipped_version=self._config.updates.skipped_version,
+                ignore_skipped=True,
+                timeout_seconds=5.0,
+            )
+
+        def _on_ok(res: UpdateCheckResult) -> None:
+            self._checking_updates = False
+            if res.checked:
+                self._config.updates.last_check_utc = datetime.now(UTC).isoformat()
+                self._config_manager.save(self._config)
+            self._latest_release = res.latest_release
+            self._update_available = bool(res.update_available and res.latest_release is not None)
+            self.updatesStateChanged.emit()
+
+            if self._update_available and res.latest_release is not None:
+                self.updateDialogRequested.emit()
+            elif res.checked:
+                self._notifier.notify(
+                    "NEXORA está al día",
+                    f"Ya tienes instalada la versión más reciente (v{__version__}).",
+                    NotificationLevel.SUCCESS,
+                )
+            else:
+                self._notifier.notify(
+                    "No se pudo comprobar actualizaciones",
+                    res.error_message or "Revisa tu conexión a internet e inténtalo de nuevo.",
+                    NotificationLevel.WARNING,
+                )
+
+        def _on_err(err: str) -> None:
+            self._checking_updates = False
+            self.updatesStateChanged.emit()
+            self._notifier.notify(
+                "No se pudo comprobar actualizaciones",
+                err,
+                NotificationLevel.WARNING,
+            )
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    @Slot()
+    def skipUpdateVersion(self) -> None:
+        """Omite la version anunciada actualmente para no volver a insistir en el arranque."""
+        if self._latest_release is None:
+            return
+        self._config.updates.skipped_version = self._latest_release.version
+        self._config_manager.save(self._config)
+        self._update_available = False
+        self.updatesStateChanged.emit()
+
+    @Slot()
+    def downloadAndLaunchUpdater(self) -> None:
+        """Descarga el instalador, verifica SHA-256 y abre `NEXORA-Updater.exe`."""
+        release = self._latest_release
+        if release is None or self._downloading_update:
+            return
+        self._downloading_update = True
+        self._update_download_progress = 0
+        self.updatesStateChanged.emit()
+
+        target_dir = self._paths.data_dir / "updates"
+
+        def _work() -> tuple[Path, str]:
+            path = self._updater.download_and_verify_installer(
+                release,
+                target_dir,
+                progress_callback=lambda pct: self._set_dl_progress(pct),
+            )
+            expected = self._updater.fetch_expected_sha256(release)
+            return path, expected
+
+        def _on_ok(result: tuple[Path, str]) -> None:
+            installer_path, expected_sha = result
+            self._downloading_update = False
+            self._update_download_progress = 100
+            self.updatesStateChanged.emit()
+            self._spawn_updater_process(
+                mode="update",
+                installer_path=installer_path,
+                expected_sha=expected_sha,
+                version=release.version,
+            )
+
+        def _on_err(err: str) -> None:
+            self._downloading_update = False
+            self._update_download_progress = 0
+            self.updatesStateChanged.emit()
+            self._notifier.notify(
+                "No se pudo descargar la actualización",
+                err,
+                NotificationLevel.ERROR,
+            )
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    def _set_dl_progress(self, pct: int) -> None:
+        self._update_download_progress = max(0, min(100, int(pct)))
+        self.updatesStateChanged.emit()
+
+    def _spawn_updater_process(
+        self,
+        *,
+        mode: str,
+        installer_path: Path | None = None,
+        expected_sha: str = "",
+        version: str = "",
+    ) -> bool:
+        """Lanza `NEXORA-Updater.exe` (empaquetado) o el modulo Python equivalente en desarrollo."""
+        if getattr(sys, "frozen", False):
+            exe_dir = Path(sys.executable).resolve().parent
+            updater_exe = exe_dir / "NEXORA-Updater.exe"
+            if not updater_exe.is_file():
+                self._notifier.notify(
+                    "Asistente no encontrado",
+                    "No se encontró NEXORA-Updater.exe junto a la aplicación.",
+                    NotificationLevel.ERROR,
+                )
+                return False
+            cmd = [str(updater_exe), "--mode", mode, "--install-dir", str(exe_dir)]
+        else:
+            cmd = [sys.executable, "-m", "nexora.updater.app", "--mode", mode]
+
+        if installer_path is not None:
+            cmd.extend(["--installer", str(installer_path)])
+        if expected_sha:
+            cmd.extend(["--expected-sha256", expected_sha])
+        if version:
+            cmd.extend(["--version", version])
+
+        try:
+            subprocess.Popen(cmd)
+            return True
+        except OSError as exc:
+            self._notifier.notify(
+                "No se pudo iniciar el asistente",
+                str(exc),
+                NotificationLevel.ERROR,
+            )
+            return False
+
+    @Slot()
+    def launchUninstaller(self) -> None:
+        """Abre la ventana propia de desinstalacion de NEXORA (punto de entrada desde Configuracion)."""
+        if self._spawn_updater_process(mode="uninstall"):
+            self._notifier.notify(
+                "Abriendo desinstalador",
+                "Se abrió el asistente de desinstalación de NEXORA.",
+                NotificationLevel.INFO,
+            )
 
     @Slot()
     def resetToDefaults(self) -> None:

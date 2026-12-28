@@ -15,3 +15,7 @@ NexoraComboBox 1.0 NexoraComboBox.qml
 NexoraCheckBox 1.0 NexoraCheckBox.qml
 NexoraCalendarGrid 1.0 NexoraCalendarGrid.qml
 NexoraPopup 1.0 NexoraPopup.qml
+NexoraTutorialOverlay 1.0 NexoraTutorialOverlay.qml
+NexoraAssisGoIntroCard 1.0 NexoraAssisGoIntroCard.qml
+NexoraTrayExitSplash 1.0 NexoraTrayExitSplash.qml
+NexoraInstallerWindow 1.0 NexoraInstallerWindow.qml

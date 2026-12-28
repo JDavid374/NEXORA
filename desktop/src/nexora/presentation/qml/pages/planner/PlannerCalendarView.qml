@@ -9,18 +9,97 @@ Item {
     id: calRoot
 
     property int editingEventId: -1
+    property string editingEventType: "personal"
     property var selectedOccurrence: null
     property bool rescheduleExpanded: false
+    property int pickerYear: (new Date()).getFullYear()
+    property int pickerMonth: (new Date()).getMonth() // 0..11
+    property int pickerHour: 14
+    property int pickerMinute: 0
+    property var activeDateTarget: null
+    property var activeTimeTarget: null
+    property string activeTimeTitle: "Seleccionar hora"
+    readonly property var pickerMonthNames: [
+        "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+    ]
     readonly property var recurrenceOptions: [
-        { label: "Sin recurrencia", value: "" },
+        { label: "Sin repetición", value: "" },
         { label: "Diaria", value: "DAILY" },
         { label: "Semanal", value: "WEEKLY" },
         { label: "Mensual", value: "MONTHLY" }
     ]
     readonly property var weekdayNames: ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
+    function pad2(n) {
+        return n < 10 ? ("0" + n) : String(n)
+    }
+
+    function openCalDatePicker(targetField) {
+        calRoot.activeDateTarget = targetField
+        var cur = targetField ? targetField.text.trim() : ""
+        if (cur.length >= 10) {
+            var parts = cur.split("-")
+            if (parts.length === 3) {
+                var py = parseInt(parts[0])
+                var pm = parseInt(parts[1]) - 1
+                if (!isNaN(py) && !isNaN(pm) && pm >= 0 && pm <= 11) {
+                    calRoot.pickerYear = py
+                    calRoot.pickerMonth = pm
+                }
+            }
+        } else {
+            var now = new Date()
+            calRoot.pickerYear = now.getFullYear()
+            calRoot.pickerMonth = now.getMonth()
+        }
+        calDatePickerPopup.open()
+    }
+
+    function openCalTimePicker(targetField, titleText) {
+        calRoot.activeTimeTarget = targetField
+        calRoot.activeTimeTitle = titleText || "Seleccionar hora"
+        var cur = targetField ? targetField.text.trim() : ""
+        if (cur.indexOf(":") > 0) {
+            var parts = cur.split(":")
+            var ph = parseInt(parts[0])
+            var pm = parseInt(parts[1])
+            if (!isNaN(ph) && ph >= 0 && ph <= 23) calRoot.pickerHour = ph
+            if (!isNaN(pm) && pm >= 0 && pm <= 59) calRoot.pickerMinute = pm
+        } else {
+            var now = new Date()
+            calRoot.pickerHour = now.getHours()
+            calRoot.pickerMinute = now.getMinutes()
+        }
+        calHourScrollList.positionViewAtIndex(calRoot.pickerHour, ListView.Center)
+        calMinuteScrollList.positionViewAtIndex(calRoot.pickerMinute, ListView.Center)
+        calTimePickerPopup.open()
+    }
+
+    function buildDatePickerCells(year, month, startsSunday) {
+        var first = new Date(year, month, 1)
+        var jsDay = first.getDay()
+        var offset = startsSunday ? jsDay : ((jsDay + 6) % 7)
+        var startDate = new Date(year, month, 1 - offset)
+        var today = new Date()
+        var todayIso = today.getFullYear() + "-" + pad2(today.getMonth() + 1) + "-" + pad2(today.getDate())
+        var cells = []
+        for (var i = 0; i < 42; i++) {
+            var d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i)
+            var iso = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
+            cells.push({
+                iso: iso,
+                day: d.getDate(),
+                inMonth: d.getMonth() === month,
+                isToday: iso === todayIso
+            })
+        }
+        return cells
+    }
+
     function openCreateEventPopup() {
         calRoot.editingEventId = -1
+        calRoot.editingEventType = "personal"
         evTitleField.text = ""
         evDateField.text = calendarVm.selectedDateIso
         evStartField.text = "14:00"
@@ -36,6 +115,7 @@ Item {
 
     function openEditEventPopup(occ) {
         calRoot.editingEventId = occ.source_event_id
+        calRoot.editingEventType = occ.tipo_evento || "personal"
         evTitleField.text = occ.titulo || ""
         evDateField.text = occ.date_iso || calendarVm.selectedDateIso
         evStartField.text = occ.todo_el_dia ? "08:00" : (occ.start_hhmm || "08:00")
@@ -51,7 +131,7 @@ Item {
 
     FileDialog {
         id: icsFileDialog
-        title: "Importar calendario externo offline (.ics)"
+        title: "Importar archivo de calendario (.ics)"
         nameFilters: ["Calendarios iCalendar (*.ics)"]
         onAccepted: calendarVm.importIcsFile(selectedFile.toString())
     }
@@ -63,7 +143,7 @@ Item {
         // Barra superior de navegacion y acciones del Calendario unificado
         NexoraCard {
             Layout.fillWidth: true
-            title: "Calendario unificado y motor de disponibilidad (100% offline)"
+            title: "Calendario unificado y disponibilidad"
             subtitle: calendarVm.activeScheduleBanner
 
             RowLayout {
@@ -155,7 +235,7 @@ Item {
                     onClicked: calRoot.openCreateEventPopup()
                 }
                 NexoraButton {
-                    text: "Importar .ics"
+                    text: "Importar calendario"
                     variant: "secondary"
                     enabled: !calendarVm.busy
                     onClicked: icsFileDialog.open()
@@ -280,7 +360,7 @@ Item {
                                     }
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        text: "Personal / .ics"
+                                        text: "Personal / Externo"
                                         font.family: Theme.fontBody
                                         font.pixelSize: 11
                                         color: Theme.textSecondary
@@ -447,7 +527,7 @@ Item {
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         anchors.centerIn: Overlay.overlay
-        width: Math.min(480, calRoot.width - 32)
+        width: Math.min(540, calRoot.width - 32)
         padding: 22
 
         Overlay.modal: Rectangle { color: Theme.scrim }
@@ -475,31 +555,21 @@ Item {
                 color: Theme.textPrimary
             }
 
-            TextField {
-                id: evTitleField
+            ColumnLayout {
                 Layout.fillWidth: true
-                placeholderText: "Título del evento *"
-                font.family: Theme.fontBody
-                font.pixelSize: 12
-                color: Theme.textPrimary
-                placeholderTextColor: Theme.textSecondary
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.surfaceSecondary
-                    border.width: 1
-                    border.color: evTitleField.activeFocus ? Theme.focus : Theme.border
+                spacing: 3
+                Text {
+                    text: "Título del evento *"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
                 }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
                 TextField {
-                    id: evDateField
+                    id: evTitleField
                     Layout.fillWidth: true
-                    placeholderText: "Fecha (YYYY-MM-DD)"
-                    font.family: Theme.fontMono
+                    placeholderText: "Ej. Cita médica, estudio grupal, reunión..."
+                    font.family: Theme.fontBody
                     font.pixelSize: 12
                     color: Theme.textPrimary
                     placeholderTextColor: Theme.textSecondary
@@ -507,37 +577,147 @@ Item {
                         radius: Theme.radiusSm
                         color: Theme.surfaceSecondary
                         border.width: 1
-                        border.color: evDateField.activeFocus ? Theme.focus : Theme.border
+                        border.color: evTitleField.activeFocus ? Theme.focus : Theme.border
                     }
                 }
-                TextField {
-                    id: evStartField
-                    enabled: !evAllDayCheck.checked
-                    Layout.preferredWidth: 86
-                    placeholderText: "Inicio"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 12
-                    color: Theme.textPrimary
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: Theme.surfaceSecondary
-                        border.width: 1
-                        border.color: evStartField.activeFocus ? Theme.focus : Theme.border
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Text {
+                        text: "Fecha *"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        TextField {
+                            id: evDateField
+                            Layout.fillWidth: true
+                            readOnly: true
+                            placeholderText: "Seleccionar fecha..."
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            color: Theme.textPrimary
+                            placeholderTextColor: Theme.textSecondary
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.surfaceSecondary
+                                border.width: 1
+                                border.color: evDateField.activeFocus ? Theme.focus : Theme.border
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: calRoot.openCalDatePicker(evDateField)
+                            }
+                        }
+                        NexoraButton {
+                            text: "📅"
+                            variant: "secondary"
+                            implicitWidth: 38
+                            onClicked: calRoot.openCalDatePicker(evDateField)
+                        }
                     }
                 }
-                TextField {
-                    id: evEndField
-                    enabled: !evAllDayCheck.checked
-                    Layout.preferredWidth: 86
-                    placeholderText: "Fin"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 12
-                    color: Theme.textPrimary
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: Theme.surfaceSecondary
-                        border.width: 1
-                        border.color: evEndField.activeFocus ? Theme.focus : Theme.border
+
+                ColumnLayout {
+                    Layout.preferredWidth: 132
+                    spacing: 3
+                    Text {
+                        text: "Hora de inicio"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        TextField {
+                            id: evStartField
+                            enabled: !evAllDayCheck.checked
+                            readOnly: true
+                            Layout.fillWidth: true
+                            placeholderText: "Inicio"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            color: Theme.textPrimary
+                            opacity: evAllDayCheck.checked ? 0.5 : 1.0
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.surfaceSecondary
+                                border.width: 1
+                                border.color: evStartField.activeFocus ? Theme.focus : Theme.border
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !evAllDayCheck.checked
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: calRoot.openCalTimePicker(evStartField, "Seleccionar hora de inicio")
+                            }
+                        }
+                        NexoraButton {
+                            text: "🕒"
+                            variant: "secondary"
+                            implicitWidth: 38
+                            enabled: !evAllDayCheck.checked
+                            onClicked: calRoot.openCalTimePicker(evStartField, "Seleccionar hora de inicio")
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.preferredWidth: 132
+                    spacing: 3
+                    Text {
+                        text: "Hora de fin"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        TextField {
+                            id: evEndField
+                            enabled: !evAllDayCheck.checked
+                            readOnly: true
+                            Layout.fillWidth: true
+                            placeholderText: "Fin"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            color: Theme.textPrimary
+                            opacity: evAllDayCheck.checked ? 0.5 : 1.0
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.surfaceSecondary
+                                border.width: 1
+                                border.color: evEndField.activeFocus ? Theme.focus : Theme.border
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !evAllDayCheck.checked
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: calRoot.openCalTimePicker(evEndField, "Seleccionar hora de fin")
+                            }
+                        }
+                        NexoraButton {
+                            text: "🕒"
+                            variant: "secondary"
+                            implicitWidth: 38
+                            enabled: !evAllDayCheck.checked
+                            onClicked: calRoot.openCalTimePicker(evEndField, "Seleccionar hora de fin")
+                        }
                     }
                 }
             }
@@ -559,59 +739,119 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                NexoraComboBox {
-                    id: evRecurrenceCombo
+                ColumnLayout {
                     Layout.fillWidth: true
-                    model: calRoot.recurrenceOptions
-                    textRole: "label"
+                    spacing: 3
+                    Text {
+                        text: "Repetición"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                    NexoraComboBox {
+                        id: evRecurrenceCombo
+                        Layout.fillWidth: true
+                        model: calRoot.recurrenceOptions
+                        textRole: "label"
+                    }
+                }
+                ColumnLayout {
+                    visible: evRecurrenceCombo.currentIndex > 0
+                    Layout.preferredWidth: 185
+                    spacing: 3
+                    Text {
+                        text: "Repetir hasta (opcional)"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        TextField {
+                            id: evUntilField
+                            Layout.fillWidth: true
+                            readOnly: true
+                            placeholderText: "Sin fecha límite"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            color: Theme.textPrimary
+                            placeholderTextColor: Theme.textSecondary
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.surfaceSecondary
+                                border.width: 1
+                                border.color: evUntilField.activeFocus ? Theme.focus : Theme.border
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: calRoot.openCalDatePicker(evUntilField)
+                            }
+                        }
+                        NexoraButton {
+                            text: "📅"
+                            variant: "secondary"
+                            implicitWidth: 36
+                            onClicked: calRoot.openCalDatePicker(evUntilField)
+                        }
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                Text {
+                    text: "Ubicación (opcional)"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
                 }
                 TextField {
-                    id: evUntilField
-                    visible: evRecurrenceCombo.currentIndex > 0
-                    Layout.preferredWidth: 150
-                    placeholderText: "Hasta YYYY-MM-DD"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
+                    id: evLocationField
+                    Layout.fillWidth: true
+                    placeholderText: "Ej. Biblioteca, aula 204, enlace de videollamada..."
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
                     color: Theme.textPrimary
                     placeholderTextColor: Theme.textSecondary
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: Theme.surfaceSecondary
                         border.width: 1
-                        border.color: evUntilField.activeFocus ? Theme.focus : Theme.border
+                        border.color: evLocationField.activeFocus ? Theme.focus : Theme.border
                     }
                 }
             }
 
-            TextField {
-                id: evLocationField
+            ColumnLayout {
                 Layout.fillWidth: true
-                placeholderText: "Ubicación (opcional)"
-                font.family: Theme.fontBody
-                font.pixelSize: 12
-                color: Theme.textPrimary
-                placeholderTextColor: Theme.textSecondary
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.surfaceSecondary
-                    border.width: 1
-                    border.color: evLocationField.activeFocus ? Theme.focus : Theme.border
+                spacing: 3
+                Text {
+                    text: "Descripción o notas (opcional)"
+                    font.family: Theme.fontBody
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
                 }
-            }
-
-            TextField {
-                id: evDescField
-                Layout.fillWidth: true
-                placeholderText: "Descripción o notas (opcional)"
-                font.family: Theme.fontBody
-                font.pixelSize: 12
-                color: Theme.textPrimary
-                placeholderTextColor: Theme.textSecondary
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.surfaceSecondary
-                    border.width: 1
-                    border.color: evDescField.activeFocus ? Theme.focus : Theme.border
+                TextField {
+                    id: evDescField
+                    Layout.fillWidth: true
+                    placeholderText: "Detalles adicionales o recordatorios..."
+                    font.family: Theme.fontBody
+                    font.pixelSize: 12
+                    color: Theme.textPrimary
+                    placeholderTextColor: Theme.textSecondary
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceSecondary
+                        border.width: 1
+                        border.color: evDescField.activeFocus ? Theme.focus : Theme.border
+                    }
                 }
             }
 
@@ -638,7 +878,7 @@ Item {
                                 evDateField.text,
                                 evStartField.text,
                                 evEndField.text,
-                                "personal",
+                                calRoot.editingEventType || "personal",
                                 evDescField.text,
                                 evLocationField.text,
                                 evAllDayCheck.checked,
@@ -752,7 +992,7 @@ Item {
                 }
             }
 
-            // Aviso explicito para eventos externos sincronizados por enlace iCal (.ics, solo lectura)
+            // Aviso informativo para eventos externos sincronizados con proteccion local
             Rectangle {
                 Layout.fillWidth: true
                 visible: calRoot.selectedOccurrence !== null && Boolean(calRoot.selectedOccurrence.is_external_sync)
@@ -766,7 +1006,7 @@ Item {
                     id: extSyncWarnTxt
                     anchors.fill: parent
                     anchors.margins: 6
-                    text: "Evento externo sincronizado por enlace iCal (.ics · solo lectura). Bloquea tu disponibilidad automáticamente; para modificarlo, edítalo en tu calendario externo y sincroniza."
+                    text: "Evento de calendario externo. Si lo modificas o eliminas en NEXORA, tus cambios se conservarán automáticamente en futuras sincronizaciones (sin alterar tu calendario original)."
                     font.family: Theme.fontBody
                     font.pixelSize: 11
                     color: Theme.textPrimary
@@ -776,7 +1016,7 @@ Item {
 
             // Reprogramacion puntual inline
             ColumnLayout {
-                visible: calRoot.rescheduleExpanded && !(calRoot.selectedOccurrence !== null && (Boolean(calRoot.selectedOccurrence.is_task_session) || Boolean(calRoot.selectedOccurrence.is_external_sync)))
+                visible: calRoot.rescheduleExpanded && !(calRoot.selectedOccurrence !== null && Boolean(calRoot.selectedOccurrence.is_task_session))
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -791,29 +1031,110 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    TextField {
-                        id: reschedDateField
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        font.family: Theme.fontMono
-                        font.pixelSize: 12
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                        spacing: 2
+                        Text {
+                            text: "Nueva fecha"
+                            font.family: Theme.fontBody
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: Theme.textSecondary
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            TextField {
+                                id: reschedDateField
+                                Layout.fillWidth: true
+                                readOnly: true
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calRoot.openCalDatePicker(reschedDateField)
+                                }
+                            }
+                            NexoraButton {
+                                text: "📅"
+                                variant: "secondary"
+                                implicitWidth: 34
+                                onClicked: calRoot.openCalDatePicker(reschedDateField)
+                            }
+                        }
                     }
-                    TextField {
-                        id: reschedStartField
-                        Layout.preferredWidth: 80
-                        font.family: Theme.fontMono
-                        font.pixelSize: 12
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                    ColumnLayout {
+                        Layout.preferredWidth: 112
+                        spacing: 2
+                        Text {
+                            text: "Inicio"
+                            font.family: Theme.fontBody
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: Theme.textSecondary
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            TextField {
+                                id: reschedStartField
+                                Layout.fillWidth: true
+                                readOnly: true
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calRoot.openCalTimePicker(reschedStartField, "Seleccionar hora de inicio")
+                                }
+                            }
+                            NexoraButton {
+                                text: "🕒"
+                                variant: "secondary"
+                                implicitWidth: 34
+                                onClicked: calRoot.openCalTimePicker(reschedStartField, "Seleccionar hora de inicio")
+                            }
+                        }
                     }
-                    TextField {
-                        id: reschedEndField
-                        Layout.preferredWidth: 80
-                        font.family: Theme.fontMono
-                        font.pixelSize: 12
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                    ColumnLayout {
+                        Layout.preferredWidth: 112
+                        spacing: 2
+                        Text {
+                            text: "Fin"
+                            font.family: Theme.fontBody
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: Theme.textSecondary
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            TextField {
+                                id: reschedEndField
+                                Layout.fillWidth: true
+                                readOnly: true
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceSecondary; border.width: 1; border.color: Theme.border }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calRoot.openCalTimePicker(reschedEndField, "Seleccionar hora de fin")
+                                }
+                            }
+                            NexoraButton {
+                                text: "🕒"
+                                variant: "secondary"
+                                implicitWidth: 34
+                                onClicked: calRoot.openCalTimePicker(reschedEndField, "Seleccionar hora de fin")
+                            }
+                        }
                     }
                 }
 
@@ -845,7 +1166,7 @@ Item {
                 spacing: 8
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync)
+                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session)
                     text: "Cancelar solo esta fecha"
                     variant: "secondary"
                     onClicked: {
@@ -862,14 +1183,14 @@ Item {
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync)
+                    visible: calRoot.selectedOccurrence !== null && !Boolean(calRoot.selectedOccurrence.is_task_session)
                     text: calRoot.rescheduleExpanded ? "Ocultar reprogramación" : "Reprogramar fecha"
                     variant: "secondary"
                     onClicked: calRoot.rescheduleExpanded = !calRoot.rescheduleExpanded
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync) && calRoot.selectedOccurrence.source_event_id >= 0
+                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && calRoot.selectedOccurrence.source_event_id >= 0
                     text: "Editar"
                     variant: "secondary"
                     onClicked: {
@@ -880,8 +1201,8 @@ Item {
                 }
 
                 NexoraButton {
-                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && !Boolean(calRoot.selectedOccurrence.is_external_sync) && calRoot.selectedOccurrence.source_event_id >= 0
-                    text: "Eliminar serie"
+                    visible: calRoot.selectedOccurrence !== null && !calRoot.selectedOccurrence.is_virtual_class && !Boolean(calRoot.selectedOccurrence.is_task_session) && calRoot.selectedOccurrence.source_event_id >= 0
+                    text: (calRoot.selectedOccurrence && Boolean(calRoot.selectedOccurrence.is_recurring)) ? "Eliminar serie" : "Eliminar evento"
                     variant: "danger"
                     onClicked: {
                         var eid = calRoot.selectedOccurrence.source_event_id
@@ -1051,6 +1372,355 @@ Item {
                     text: "Cerrar"
                     variant: "secondary"
                     onClicked: capacityOverridePopup.close()
+                }
+            }
+        }
+    }
+
+    // === POPUP 4: Selector visual de Fecha (Calendario) ===
+    NexoraPopup {
+        id: calDatePickerPopup
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        anchors.centerIn: Overlay.overlay
+        width: 340
+        padding: 18
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+                NexoraButton {
+                    text: "‹"
+                    variant: "secondary"
+                    implicitWidth: 34
+                    onClicked: {
+                        if (calRoot.pickerMonth === 0) {
+                            calRoot.pickerMonth = 11
+                            calRoot.pickerYear -= 1
+                        } else {
+                            calRoot.pickerMonth -= 1
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: calRoot.pickerMonthNames[calRoot.pickerMonth] + " " + calRoot.pickerYear
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: 14
+                    font.weight: Font.Bold
+                    color: Theme.textPrimary
+                }
+                NexoraButton {
+                    text: "›"
+                    variant: "secondary"
+                    implicitWidth: 34
+                    onClicked: {
+                        if (calRoot.pickerMonth === 11) {
+                            calRoot.pickerMonth = 0
+                            calRoot.pickerYear += 1
+                        } else {
+                            calRoot.pickerMonth += 1
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: calendarVm.monthDayHeaders
+                    delegate: Text {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: modelData
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
+                }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 7
+                rowSpacing: 4
+                columnSpacing: 4
+
+                Repeater {
+                    model: calRoot.buildDatePickerCells(
+                        calRoot.pickerYear,
+                        calRoot.pickerMonth,
+                        calendarVm.firstDayOfWeek === "sunday"
+                    )
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isChosen: calRoot.activeDateTarget !== null && calRoot.activeDateTarget.text === modelData.iso
+                        Layout.fillWidth: true
+                        height: 32
+                        radius: Theme.radiusSm
+                        color: isChosen
+                               ? Theme.primary
+                               : (modelData.isToday
+                                  ? Qt.rgba(Theme.info.r, Theme.info.g, Theme.info.b, 0.2)
+                                  : Theme.surfaceSecondary)
+                        opacity: modelData.inMonth ? 1.0 : 0.45
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: String(modelData.day)
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            font.weight: isChosen || modelData.isToday ? Font.Bold : Font.Normal
+                            color: isChosen ? "#FFFFFF" : Theme.textPrimary
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (calRoot.activeDateTarget) {
+                                    calRoot.activeDateTarget.text = modelData.iso
+                                }
+                                calDatePickerPopup.close()
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                NexoraButton {
+                    text: "Hoy"
+                    variant: "ghost"
+                    onClicked: {
+                        var now = new Date()
+                        if (calRoot.activeDateTarget) {
+                            calRoot.activeDateTarget.text = now.getFullYear() + "-" + calRoot.pad2(now.getMonth() + 1) + "-" + calRoot.pad2(now.getDate())
+                        }
+                        calDatePickerPopup.close()
+                    }
+                }
+                NexoraButton {
+                    visible: calRoot.activeDateTarget === evUntilField
+                    text: "Sin límite"
+                    variant: "ghost"
+                    onClicked: {
+                        if (calRoot.activeDateTarget) {
+                            calRoot.activeDateTarget.text = ""
+                        }
+                        calDatePickerPopup.close()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cerrar"
+                    variant: "secondary"
+                    onClicked: calDatePickerPopup.close()
+                }
+            }
+        }
+    }
+
+    // === POPUP 5: Selector con scroll de Hora y Minuto ===
+    NexoraPopup {
+        id: calTimePickerPopup
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        anchors.centerIn: Overlay.overlay
+        width: 280
+        padding: 18
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Text {
+                text: calRoot.activeTimeTitle
+                font.family: Theme.fontDisplay
+                font.pixelSize: 14
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: "Hora"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                        Layout.alignment: Qt.AlignHCenter
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 170
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceSecondary
+                        border.width: 1
+                        border.color: Theme.border
+                        clip: true
+
+                        ListView {
+                            id: calHourScrollList
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            model: 24
+                            spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    var delta = event.angleDelta.y
+                                    if (delta === 0) return
+                                    var step = (delta / 120.0) * 32
+                                    var maxY = Math.max(0, calHourScrollList.contentHeight - calHourScrollList.height)
+                                    calHourScrollList.contentY = Math.max(0, Math.min(maxY, calHourScrollList.contentY - step))
+                                    event.accepted = true
+                                }
+                            }
+                            delegate: Rectangle {
+                                required property int index
+                                width: calHourScrollList.width
+                                height: 30
+                                radius: Theme.radiusSm
+                                color: calRoot.pickerHour === index ? Theme.primary : "transparent"
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: calRoot.pad2(index) + " h"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                    font.weight: calRoot.pickerHour === index ? Font.Bold : Font.Normal
+                                    color: calRoot.pickerHour === index ? "#FFFFFF" : Theme.textPrimary
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calRoot.pickerHour = index
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: "Minuto"
+                        font.family: Theme.fontBody
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                        Layout.alignment: Qt.AlignHCenter
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 170
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceSecondary
+                        border.width: 1
+                        border.color: Theme.border
+                        clip: true
+
+                        ListView {
+                            id: calMinuteScrollList
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            model: 60
+                            spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    var delta = event.angleDelta.y
+                                    if (delta === 0) return
+                                    var step = (delta / 120.0) * 32
+                                    var maxY = Math.max(0, calMinuteScrollList.contentHeight - calMinuteScrollList.height)
+                                    calMinuteScrollList.contentY = Math.max(0, Math.min(maxY, calMinuteScrollList.contentY - step))
+                                    event.accepted = true
+                                }
+                            }
+                            delegate: Rectangle {
+                                required property int index
+                                width: calMinuteScrollList.width
+                                height: 30
+                                radius: Theme.radiusSm
+                                color: calRoot.pickerMinute === index ? Theme.primary : "transparent"
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: ":" + calRoot.pad2(index)
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                    font.weight: calRoot.pickerMinute === index ? Font.Bold : Font.Normal
+                                    color: calRoot.pickerMinute === index ? "#FFFFFF" : Theme.textPrimary
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calRoot.pickerMinute = index
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    onClicked: calTimePickerPopup.close()
+                }
+                NexoraButton {
+                    text: "Aplicar"
+                    variant: "primary"
+                    onClicked: {
+                        if (calRoot.activeTimeTarget) {
+                            calRoot.activeTimeTarget.text = calRoot.pad2(calRoot.pickerHour) + ":" + calRoot.pad2(calRoot.pickerMinute)
+                        }
+                        calTimePickerPopup.close()
+                    }
                 }
             }
         }

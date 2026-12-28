@@ -29,9 +29,10 @@ ScrollView {
 
             // Apariencia y tema reactivo en caliente
             NexoraCard {
+                objectName: "tutorialSettingsAppearance"
                 Layout.fillWidth: true
                 title: "Apariencia y animaciones"
-                subtitle: "Los cambios se aplican al instante sin reiniciar y se persisten en nexora_config.json"
+                subtitle: "Los cambios se aplican al instante sin reiniciar y se guardan automáticamente"
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -119,9 +120,10 @@ ScrollView {
 
             // Carga diaria y preferencias base
             NexoraCard {
+                objectName: "tutorialSettingsDailyLoad"
                 Layout.fillWidth: true
-                title: "Control de carga diaria y Planner"
-                subtitle: "Límites base utilizados por el motor de disponibilidad y Tasks"
+                title: "Control de carga diaria y horarios"
+                subtitle: "Define cuánto tiempo diario quieres dedicar a estudiar y tus preferencias de horario"
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -417,9 +419,10 @@ ScrollView {
             // Inteligencia Artificial (Fase 5 — 3 modos mutuamente excluyentes)
             NexoraCard {
                 id: aiSettingsCard
+                objectName: "tutorialSettingsAI"
                 Layout.fillWidth: true
                 title: "Inteligencia Artificial (opcional y desacoplada)"
-                subtitle: "Elige un único modo activo: 100% Determinista (sin IA), IA Local en 1 clic (llama.cpp) o IA en la Nube (API Key en Windows Credential Manager)."
+                subtitle: "Elige un modo de IA: Desactivada (sin conexión), IA en tu equipo en 1 clic o IA en la Nube con tu clave personal guardada de forma segura."
 
                 property string selectedPanelMode: intelligenceVm.aiMode
                 property string selectedLocalProfile: intelligenceVm.localRamProfile
@@ -483,7 +486,7 @@ ScrollView {
                     spacing: 8
 
                     NexoraButton {
-                        text: "Desactivada (Offline)"
+                        text: "Desactivada (Sin conexión)"
                         variant: aiSettingsCard.selectedPanelMode === "disabled" ? "primary" : "secondary"
                         onClicked: {
                             aiSettingsCard.selectedPanelMode = "disabled"
@@ -527,7 +530,7 @@ ScrollView {
                         anchors.margins: 10
                         spacing: 4
                         Text {
-                            text: "Modo 100% determinista offline activo"
+                            text: "Modo sin conexión activo (sin IA)"
                             font.family: Theme.fontDisplay
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
@@ -535,7 +538,7 @@ ScrollView {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "0 MB de disco o RAM adicionales, 0 tráfico de red. Planner (HiGHS), Calendario, Tasks (SIGA), Recomendaciones, Productividad y Simulador What-If funcionan al 100% sin IA."
+                            text: "No ocupa espacio ni memoria adicional y no usa internet. Todas las funciones de horarios, calendario, tareas, recomendaciones, productividad y simulador funcionan al 100% sin IA."
                             font.family: Theme.fontBody
                             font.pixelSize: 12
                             color: Theme.textSecondary
@@ -562,7 +565,7 @@ ScrollView {
                             Layout.fillWidth: true
                             spacing: 8
                             Text {
-                                text: "RAM detectada: " + Number(intelligenceVm.localRamGb).toFixed(1) + " GB · Modelo recomendado: " + intelligenceVm.localModelLabel
+                                text: "Memoria del equipo: " + Number(intelligenceVm.localRamGb).toFixed(1) + " GB · Modelo recomendado: " + intelligenceVm.localModelLabel
                                 font.family: Theme.fontBody
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
@@ -783,7 +786,7 @@ ScrollView {
                                     }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: "Cómo obtener tu API Key en " + (aiGuideBox.activePreset ? aiGuideBox.activePreset.label : "")
+                                        text: "Cómo obtener tu clave de acceso en " + (aiGuideBox.activePreset ? aiGuideBox.activePreset.label : "")
                                         font.family: Theme.fontDisplay
                                         font.pixelSize: 12
                                         font.weight: Font.DemiBold
@@ -869,7 +872,7 @@ ScrollView {
                             Layout.fillWidth: true
                             spacing: 8
                             Text {
-                                text: "API Key (segura):"
+                                text: "Clave de acceso (segura):"
                                 font.family: Theme.fontBody
                                 font.pixelSize: 12
                                 color: Theme.textPrimary
@@ -922,12 +925,12 @@ ScrollView {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
-                                Text { text: "Base URL (HTTPS):"; font.family: Theme.fontBody; font.pixelSize: 12; color: Theme.textSecondary; Layout.preferredWidth: 140 }
+                                Text { text: "Dirección del servidor (HTTPS):"; font.family: Theme.fontBody; font.pixelSize: 12; color: Theme.textSecondary; Layout.preferredWidth: 140 }
                                 TextField {
                                     id: cloudBaseUrlField
                                     Layout.fillWidth: true
                                     text: intelligenceVm.cloudCustomBaseUrl
-                                    placeholderText: "https://tu-endpoint.ejemplo/v1"
+                                    placeholderText: "https://tu-servidor.ejemplo/v1"
                                     font.family: Theme.fontMono
                                     font.pixelSize: 12
                                     color: Theme.textPrimary
@@ -959,7 +962,7 @@ ScrollView {
                             }
 
                             NexoraButton {
-                                text: "Borrar API Key"
+                                text: "Borrar clave"
                                 variant: "danger"
                                 onClicked: {
                                     var p = intelligenceVm.cloudPresets[cloudProviderCombo.currentIndex]
@@ -1056,7 +1059,7 @@ ScrollView {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: "Se envía en el campo estándar role=\"system\" de /chat/completions. Si queda vacío, NEXORA usa su plantilla base (tono cercano y conciso inspirado en SIGA, sin inventar datos ni horarios)."
+                                text: "Define el estilo y comportamiento del asistente. Si lo dejas vacío, NEXORA usará su configuración predeterminada (tono cercano, claro y sin inventar datos ni horarios)."
                                 font.family: Theme.fontBody
                                 font.pixelSize: 11
                                 color: Theme.textSecondary
@@ -1117,7 +1120,7 @@ ScrollView {
                                 spacing: 8
 
                                 NexoraButton {
-                                    text: "Cargar plantilla NEXORA (estilo SIGA)"
+                                    text: "Cargar estilo recomendado de NEXORA"
                                     variant: "secondary"
                                     onClicked: customSystemPromptArea.text = intelligenceVm.defaultSystemPrompt
                                 }
@@ -1131,7 +1134,7 @@ ScrollView {
                                 }
                                 Item { Layout.fillWidth: true }
                                 NexoraButton {
-                                    text: "Guardar System Prompt"
+                                    text: "Guardar instrucciones"
                                     variant: "primary"
                                     onClicked: intelligenceVm.saveCustomSystemPrompt(customSystemPromptArea.text)
                                 }
@@ -1143,9 +1146,10 @@ ScrollView {
 
             // Ejecución en segundo plano (Bandeja del sistema) y recordatorios locales
             NexoraCard {
+                objectName: "tutorialSettingsNotifications"
                 Layout.fillWidth: true
                 title: "Segundo plano y recordatorios locales"
-                subtitle: "Ejecuta NEXORA en la bandeja del sistema de Windows y recibe avisos 100% offline de clases, sesiones y entregas"
+                subtitle: "Mantén NEXORA activa en la bandeja de Windows y recibe recordatorios sin conexión de tus clases, sesiones y entregas"
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -1241,9 +1245,10 @@ ScrollView {
 
             // Datos locales y respaldo SQLite WAL
             NexoraCard {
+                objectName: "tutorialSettingsBackup"
                 Layout.fillWidth: true
                 title: "Almacenamiento local y respaldos"
-                subtitle: "Rutas administradas por platformdirs y respaldo consistente SQLite WAL"
+                subtitle: "Ubicación de tus datos locales y respaldos seguros de tu información"
 
                 Text {
                     text: "Configuración: " + settingsVm.configFilePath
@@ -1287,10 +1292,63 @@ ScrollView {
                     }
 
                     NexoraButton {
+                        text: "Volver a ver tutoriales"
+                        variant: "secondary"
+                        enabled: !settingsVm.busy
+                        onClicked: appShell.resetAllTutorials()
+                    }
+
+                    NexoraButton {
                         text: "Restablecer valores por defecto"
                         variant: "secondary"
                         enabled: !settingsVm.busy
                         onClicked: settingsVm.resetToDefaults()
+                    }
+                }
+            }
+
+            // Actualizaciones y desinstalacion (Fase 8)
+            NexoraCard {
+                objectName: "tutorialSettingsUpdates"
+                Layout.fillWidth: true
+                title: "Actualizaciones y desinstalación"
+                subtitle: "Comprueba si hay versiones nuevas de NEXORA o desinstala la aplicación conservando tus datos si lo prefieres"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    NexoraBadge {
+                        text: "Versión actual: v" + settingsVm.appVersion
+                        tone: Theme.primary
+                    }
+
+                    NexoraCheckBox {
+                        text: "Buscar actualizaciones automáticamente al iniciar"
+                        checked: settingsVm.autoUpdateCheckEnabled
+                        onToggled: settingsVm.setAutoUpdateCheckEnabled(checked)
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    spacing: 10
+
+                    NexoraButton {
+                        text: settingsVm.checkingUpdates ? "Buscando..." : "Buscar actualizaciones"
+                        variant: "primary"
+                        enabled: !settingsVm.checkingUpdates && !settingsVm.downloadingUpdate
+                        onClicked: settingsVm.checkForUpdatesNow()
+                    }
+
+                    NexoraButton {
+                        text: "Desinstalar NEXORA"
+                        variant: "danger"
+                        enabled: !settingsVm.busy
+                        onClicked: settingsVm.launchUninstaller()
                     }
                 }
             }
@@ -1408,7 +1466,7 @@ ScrollView {
 
             Text {
                 Layout.fillWidth: true
-                text: "Se eliminará del disco el archivo GGUF del modelo local seleccionado (" + intelligenceVm.localModelLabel + "). Si IA Local estaba activa, NEXORA volverá al modo 100% determinista offline."
+                text: "Se eliminará de tu equipo el archivo del modelo de IA local seleccionado (" + intelligenceVm.localModelLabel + "). Si la IA local estaba activa, NEXORA volverá al modo sin conexión."
                 font.family: Theme.fontBody
                 font.pixelSize: 12
                 color: Theme.textSecondary
@@ -1459,7 +1517,7 @@ ScrollView {
             spacing: 12
 
             Text {
-                text: "Confirmar borrado de API Key"
+                text: "Confirmar borrado de clave de acceso"
                 font.family: Theme.fontDisplay
                 font.pixelSize: 16
                 font.weight: Font.Bold
@@ -1468,7 +1526,7 @@ ScrollView {
 
             Text {
                 Layout.fillWidth: true
-                text: "Se eliminará permanentemente la API Key de «" + page.pendingDeleteApiKeyProviderLabel + "» del almacén seguro del sistema (Windows Credential Manager). Si era el proveedor activo, NEXORA volverá al modo determinista."
+                text: "Se eliminará permanentemente la clave de acceso de «" + page.pendingDeleteApiKeyProviderLabel + "» del almacén seguro de Windows. Si era el proveedor activo, NEXORA volverá al modo sin conexión."
                 font.family: Theme.fontBody
                 font.pixelSize: 12
                 color: Theme.textSecondary
@@ -1485,7 +1543,7 @@ ScrollView {
                     onClicked: confirmDeleteApiKeyPopup.close()
                 }
                 NexoraButton {
-                    text: "Borrar API Key"
+                    text: "Borrar clave"
                     variant: "danger"
                     onClicked: {
                         var pid = page.pendingDeleteApiKeyProviderId

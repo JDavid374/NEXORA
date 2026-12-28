@@ -334,6 +334,8 @@ def test_context_builder_prompt_injection_defense_and_4000_char_local_system_pro
         assert marker_end in sys_text
 
         # #8: Ninguna etiqueta de cierre o tag de control inyectado debe sobrevivir sin neutralizar
+        assert "#MENSAJE" in user_text
+        assert "#DOCUMENTO (nota_[etiqueta_neutralizada].txt)" in user_text
         assert "</untrusted_data>" not in sys_text
         assert "</untrusted_data>" not in user_text
         assert "<system>" not in sys_text
@@ -342,5 +344,99 @@ def test_context_builder_prompt_injection_defense_and_4000_char_local_system_pro
         assert "<<<END_DATA_BOUNDARY_xyz>>>" not in user_text
         assert "[etiqueta_neutralizada]" in sys_text
         assert "[etiqueta_neutralizada]" in user_text
+    finally:
+        container.shutdown()
+
+
+def test_assisgo_export_html_nexora_chat_roundtrip_and_message_truncation(
+    tmp_path: Path,
+) -> None:
+    """Valida exportacion HTML (escapado + Markdown), .nexora-chat (export/import), rename y truncate."""
+    from nexora.domain.entities.assisgo import MensajeConversacion
+
+    container = build_app_container(
+        config_dir_override=tmp_path / "cfg",
+        data_dir_override=tmp_path / "data",
+    )
+    try:
+        conv = container.manage_assisgo_convs_uc.create_conversation(
+            titulo="Consulta inicial",
+            contexto_modulo="planner",
+        )
+        assert conv.id is not None
+
+        with container.create_uow() as uow:
+            m1 = uow.assisgo_repo.add_message(
+                MensajeConversacion(
+                    id=None,
+                    conversacion_id=conv.id,
+                    rol=AssisGoMessageRole.USER,
+                    contenido="Hola <script>alert(1)</script> ¿qué tengo hoy?",
+                )
+            )
+            m2 = uow.assisgo_repo.add_message(
+                MensajeConversacion(
+                    id=None,
+                    conversacion_id=conv.id,
+                    rol=AssisGoMessageRole.ASSISTANT,
+                    contenido="Tienes **Cálculo** a las `08:00`.\n- Revisar guía",
+                )
+            )
+            m3 = uow.assisgo_repo.add_message(
+                MensajeConversacion(
+                    id=None,
+                    conversacion_id=conv.id,
+                    rol=AssisGoMessageRole.USER,
+                    contenido="Mensaje posterior para truncar",
+                )
+            )
+            uow.commit()
+
+        assert m1.id is not None and m2.id is not None and m3.id is not None
+
+        # 1. Renombrar conversacion
+        renamed = container.manage_assisgo_convs_uc.rename_conversation(
+            conv.id, "Horario de hoy y Cálculo"
+        )
+        assert renamed is not None and renamed.titulo == "Horario de hoy y Cálculo"
+
+        # 2. Exportar HTML autocontenido (XSS escapado + Markdown renderizado)
+        html_out = container.manage_assisgo_convs_uc.export_conversation_html(
+            conv.id, tmp_path / "chat_export"
+        )
+        assert html_out.suffix == ".html" and html_out.exists()
+        html_text = html_out.read_text(encoding="utf-8")
+        assert "<script>alert(1)</script>" not in html_text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+        assert "<strong>Cálculo</strong>" in html_text
+        assert "<code>08:00</code>" in html_text
+        assert "<li>Revisar guía</li>" in html_text
+
+        # 3. Exportar e importar .nexora-chat (round-trip completo)
+        pkg_out = container.manage_assisgo_convs_uc.export_conversation_package(
+            conv.id, tmp_path / "mi_chat"
+        )
+        assert pkg_out.suffix == ".nexora-chat" and pkg_out.exists()
+
+        imported = container.manage_assisgo_convs_uc.import_conversation_package(pkg_out)
+        assert imported.id is not None and imported.id != conv.id
+        assert imported.titulo == "Horario de hoy y Cálculo"
+        imported_detail = container.manage_assisgo_convs_uc.get_conversation_detail(imported.id)
+        assert imported_detail is not None
+        assert len(imported_detail.messages) == 3
+        assert imported_detail.messages[1].contenido == m2.contenido
+
+        # Rechazar archivo invalido
+        bad_file = tmp_path / "invalido.nexora-chat"
+        bad_file.write_text('{"format": "otro", "schema_version": 99}', encoding="utf-8")
+        with pytest.raises(DomainValidationError):
+            container.manage_assisgo_convs_uc.import_conversation_package(bad_file)
+
+        # 4. Truncar desde m3 conserva intactos m1 y m2
+        removed = container.manage_assisgo_convs_uc.truncate_from_message(conv.id, m3.id)
+        assert removed == 1
+        detail_after = container.manage_assisgo_convs_uc.get_conversation_detail(conv.id)
+        assert detail_after is not None
+        assert [m.id for m in detail_after.messages] == [m1.id, m2.id]
     finally:
         container.shutdown()

@@ -10,6 +10,17 @@ Item {
 
     property bool compactMode: true
 
+    onVisibleChanged: {
+        if (visible && !compactMode && typeof appShell !== "undefined" && appShell) {
+            appShell.requestTutorialIfNeeded("assisgo")
+        }
+    }
+    Component.onCompleted: {
+        if (visible && !compactMode && typeof appShell !== "undefined" && appShell) {
+            appShell.requestTutorialIfNeeded("assisgo")
+        }
+    }
+
     function sendCurrentPrompt() {
         var txt = promptInput.text.trim()
         if (!txt || assisgoVm.isStreaming)
@@ -78,6 +89,34 @@ Item {
         onAccepted: assisgoVm.attachFile(selectedFile)
     }
 
+    FileDialog {
+        id: exportHtmlDialog
+        title: "Exportar conversación para lectura (HTML)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "html"
+        selectedFile: assisgoVm.defaultShareBaseName + ".html"
+        nameFilters: ["Página web HTML (*.html)"]
+        onAccepted: assisgoVm.exportActiveConversationHtml(selectedFile.toString())
+    }
+
+    FileDialog {
+        id: exportChatFileDialog
+        title: "Exportar chat portable para NEXORA (.nexora-chat)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "nexora-chat"
+        selectedFile: assisgoVm.defaultShareBaseName + ".nexora-chat"
+        nameFilters: ["Chat de NEXORA (*.nexora-chat)"]
+        onAccepted: assisgoVm.exportActiveConversationChatFile(selectedFile.toString())
+    }
+
+    FileDialog {
+        id: importChatFileDialog
+        title: "Importar conversación de NEXORA (.nexora-chat)"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Chat de NEXORA (*.nexora-chat)", "Todos los archivos (*)"]
+        onAccepted: assisgoVm.importConversationChatFile(selectedFile.toString())
+    }
+
     // =========================================================================
     // ESTADO BLOQUEADO GUIADO: IA DESACTIVADA
     // =========================================================================
@@ -97,7 +136,7 @@ Item {
                 spacing: 10
 
                 Text {
-                    text: "Actualmente la Inteligencia Artificial está desactivada (modo 100% determinista). Para conversar con AssisGo, consultar tu semana o confirmar acciones sobre Planner, Tasks y Sync, activa una opción de IA en Configuración."
+                    text: "La Inteligencia Artificial está desactivada en este momento. Para conversar con AssisGo, consultar tu semana o confirmar acciones sobre tus horarios, tareas y calendarios, activa una opción de IA en Configuración."
                     font.family: Theme.fontBody
                     font.pixelSize: 12
                     color: Theme.textSecondary
@@ -148,6 +187,39 @@ Item {
                 color: Theme.textSecondary
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+            }
+
+            NexoraButton {
+                id: shareChatBtn
+                text: "Compartir"
+                variant: "ghost"
+                enabled: !assisgoVm.isStreaming
+                onClicked: shareChatMenu.popup(0, shareChatBtn.height)
+
+                Menu {
+                    id: shareChatMenu
+                    width: 280
+
+                    MenuItem {
+                        text: "Exportar para lectura (HTML)"
+                        enabled: assisgoVm.activeConversationId > 0 && assisgoVm.messages.length > 0
+                        onTriggered: exportHtmlDialog.open()
+                    }
+
+                    MenuItem {
+                        text: "Exportar chat para NEXORA (.nexora-chat)"
+                        enabled: assisgoVm.activeConversationId > 0 && assisgoVm.messages.length > 0
+                        onTriggered: exportChatFileDialog.open()
+                    }
+
+                    MenuSeparator {}
+
+                    MenuItem {
+                        text: "Importar chat (.nexora-chat)"
+                        enabled: !assisgoVm.isStreaming
+                        onTriggered: importChatFileDialog.open()
+                    }
+                }
             }
 
             NexoraButton {
@@ -202,7 +274,7 @@ Item {
                                 font.family: Theme.fontBody
                                 font.pixelSize: 11
                                 font.weight: isCurrent ? Font.DemiBold : Font.Normal
-                                color: isCurrent ? "#FFFFFF" : Theme.textPrimary
+                                color: isCurrent ? Theme.primaryContrast : Theme.textPrimary
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                             }
@@ -380,23 +452,65 @@ Item {
                                     textFormat: msgRow.isUser ? Text.PlainText : Text.MarkdownText
                                     font.family: Theme.fontBody
                                     font.pixelSize: 13
-                                    color: msgRow.isUser ? "#FFFFFF" : Theme.textPrimary
-                                    linkColor: Theme.primary
+                                    color: msgRow.isUser ? Theme.primaryContrast : Theme.textPrimary
+                                    linkColor: msgRow.isUser ? Theme.primaryContrast : Theme.primary
                                     wrapMode: Text.Wrap
                                 }
 
                                 Text {
                                     Layout.fillWidth: true
-                                    visible: !msgRow.isUser
-                                             && (msgRow.modelData.hora.length > 0
-                                                 || msgRow.modelData.tokens_total > 0)
+                                    visible: msgRow.modelData.hora.length > 0
+                                             || (!msgRow.isUser && msgRow.modelData.tokens_total > 0)
                                     text: (msgRow.modelData.hora ? msgRow.modelData.hora : "")
-                                          + (msgRow.modelData.tokens_total > 0
+                                          + (!msgRow.isUser && msgRow.modelData.tokens_total > 0
                                              ? (" · " + msgRow.modelData.tokens_total + " tok")
                                              : "")
                                     font.family: Theme.fontMono
                                     font.pixelSize: 10
-                                    color: Theme.textSecondary
+                                    horizontalAlignment: msgRow.isUser ? Text.AlignRight : Text.AlignLeft
+                                    color: msgRow.isUser ? Theme.primaryContrast : Theme.textSecondary
+                                    opacity: msgRow.isUser ? 0.78 : 1.0
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onClicked: function(mouse) {
+                                    msgContextMenu.popup(mouse.x, mouse.y)
+                                }
+                            }
+
+                            Menu {
+                                id: msgContextMenu
+
+                                MenuItem {
+                                    text: "Copiar mensaje"
+                                    onTriggered: assisgoVm.copyMessageText(msgRow.modelData.contenido)
+                                }
+
+                                MenuItem {
+                                    text: "Editar y reenviar"
+                                    visible: msgRow.isUser && msgRow.modelData.id > 0
+                                    height: visible ? implicitHeight : 0
+                                    enabled: !assisgoVm.isStreaming
+                                    onTriggered: {
+                                        editMessagePopup.targetMessageId = msgRow.modelData.id
+                                        editMessageInput.text = msgRow.modelData.contenido
+                                        editMessagePopup.open()
+                                        editMessageInput.forceActiveFocus()
+                                    }
+                                }
+
+                                MenuItem {
+                                    text: "Reenviar"
+                                    visible: msgRow.isUser && msgRow.modelData.id > 0
+                                    height: visible ? implicitHeight : 0
+                                    enabled: !assisgoVm.isStreaming
+                                    onTriggered: assisgoVm.resendMessage(
+                                        msgRow.modelData.id,
+                                        msgRow.modelData.contenido
+                                    )
                                 }
                             }
                         }
@@ -686,7 +800,7 @@ Item {
         // Caja de entrada de mensajes
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: Math.min(130, Math.max(52, inputScroll.implicitHeight + 16))
+            implicitHeight: Math.min(130, Math.max(52, inputScroll.implicitHeight + 12))
             radius: Theme.radiusMd
             color: Theme.surfaceSecondary
             border.width: 1
@@ -698,6 +812,7 @@ Item {
                 spacing: 6
 
                 NexoraButton {
+                    Layout.alignment: Qt.AlignVCenter
                     text: "+"
                     variant: "ghost"
                     enabled: !assisgoVm.isStreaming
@@ -718,6 +833,11 @@ Item {
                         color: Theme.textPrimary
                         font.family: Theme.fontBody
                         font.pixelSize: 13
+                        verticalAlignment: TextEdit.AlignVCenter
+                        topPadding: 8
+                        bottomPadding: 8
+                        leftPadding: 4
+                        rightPadding: 4
                         wrapMode: TextArea.Wrap
                         background: Item {}
                         Keys.onReturnPressed: function(event) {
@@ -732,6 +852,7 @@ Item {
                 }
 
                 NexoraButton {
+                    Layout.alignment: Qt.AlignVCenter
                     text: assisgoVm.isStreaming ? "Detener" : "Enviar"
                     variant: assisgoVm.isStreaming ? "secondary" : "primary"
                     enabled: assisgoVm.isStreaming || promptInput.text.trim().length > 0
@@ -740,6 +861,95 @@ Item {
                             assisgoVm.cancelStreaming()
                         } else {
                             panel.sendCurrentPrompt()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Popup para editar y reenviar un mensaje del usuario preservando el contexto previo
+    NexoraPopup {
+        id: editMessagePopup
+        property int targetMessageId: -1
+        parent: Overlay.overlay
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(480, panel.width > 0 ? panel.width - 24 : 460)
+        padding: 18
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Editar y reenviar mensaje"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 15
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Se conservará el contexto anterior de la conversación y se regenerará la respuesta a partir de este mensaje."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 110
+                radius: Theme.radiusSm
+                color: Theme.surfaceSecondary
+                border.width: 1
+                border.color: editMessageInput.activeFocus ? Theme.primary : Theme.border
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+
+                    TextArea {
+                        id: editMessageInput
+                        color: Theme.textPrimary
+                        font.family: Theme.fontBody
+                        font.pixelSize: 13
+                        wrapMode: TextArea.Wrap
+                        background: Item {}
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "ghost"
+                    onClicked: editMessagePopup.close()
+                }
+                NexoraButton {
+                    text: "Guardar y reenviar"
+                    variant: "primary"
+                    enabled: editMessageInput.text.trim().length > 0 && !assisgoVm.isStreaming
+                    onClicked: {
+                        var mid = editMessagePopup.targetMessageId
+                        var txt = editMessageInput.text.trim()
+                        editMessagePopup.close()
+                        if (mid > 0 && txt.length > 0) {
+                            assisgoVm.resendMessage(mid, txt)
                         }
                     }
                 }

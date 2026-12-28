@@ -668,7 +668,7 @@ class IntelligenceViewModel(BaseViewModel):
         self._refresh_ai_state()
         self._notifier.notify(
             "IA Desactivada",
-            "Modo 100% determinista offline activo (0 MB RAM IA, 0 tráfico externo).",
+            "Modo sin conexión activo (no usa internet ni memoria adicional de IA).",
             NotificationLevel.INFO,
         )
 
@@ -844,7 +844,7 @@ class IntelligenceViewModel(BaseViewModel):
         self._refresh_ai_state()
         self._notifier.notify(
             "Modelo local eliminado" if removed else "Sin archivos por eliminar",
-            "Se liberó el espacio en disco del modelo GGUF local."
+            "Se liberó el espacio en disco del modelo de IA local."
             if removed
             else "No había archivos locales descargados para este perfil.",
             NotificationLevel.INFO,

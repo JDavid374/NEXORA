@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import shutil
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,9 +36,25 @@ def _tessdata_env(tessdata_dir: Path | None) -> Iterator[None]:
                 os.environ["TESSDATA_PREFIX"] = previous
 
 
+def _bundled_tesseract_candidates() -> tuple[Path, ...]:
+    """Busca Tesseract OCR portable empaquetado junto a la aplicacion (Fase 8)."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "tesseract" / "tesseract.exe")
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "tesseract" / "tesseract.exe")
+    # En desarrollo, permitir ubicacion portable bajo desktop/packaging/tesseract/
+    pkg_tesseract = Path(__file__).resolve().parents[4] / "packaging" / "tesseract" / "tesseract.exe"
+    candidates.append(pkg_tesseract)
+    return tuple(candidates)
+
+
 def _default_windows_tesseract_candidates() -> tuple[Path, ...]:
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     candidates: list[Path] = [
+        *_bundled_tesseract_candidates(),
         Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
         Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
         Path(r"C:\Tesseract-OCR\tesseract.exe"),
@@ -50,6 +67,9 @@ def _default_windows_tesseract_candidates() -> tuple[Path, ...]:
 
 def _default_tessdata_candidates(tesseract_exe: Path | None) -> tuple[Path, ...]:
     candidates: list[Path] = []
+    if tesseract_exe is not None:
+        # Priorizar tessdata contiguo al ejecutable cuando se usa el bundle portable
+        candidates.append(tesseract_exe.parent / "tessdata")
     env_prefix = os.environ.get("TESSDATA_PREFIX", "").strip()
     if env_prefix:
         candidates.append(Path(env_prefix))
@@ -57,8 +77,6 @@ def _default_tessdata_candidates(tesseract_exe: Path | None) -> tuple[Path, ...]
     if local_app:
         candidates.append(Path(local_app) / "Tesseract-OCR" / "tessdata")
         candidates.append(Path(local_app) / "Programs" / "Tesseract-OCR" / "tessdata")
-    if tesseract_exe is not None:
-        candidates.append(tesseract_exe.parent / "tessdata")
     return tuple(candidates)
 
 

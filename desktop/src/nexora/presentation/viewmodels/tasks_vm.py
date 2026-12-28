@@ -767,6 +767,10 @@ class TasksViewModel(BaseViewModel):
         notas: str,
     ) -> None:
         try:
+            prev_act = next(
+                (a for a in self._all_activities if a.id == int(activity_id)),
+                None,
+            )
             due_d = date.fromisoformat(fecha_entrega_iso.strip()[:10])
             due_t = _parse_optional_time(hora_entrega_hhmm)
             self._manage_uc.update_activity(
@@ -784,9 +788,20 @@ class TasksViewModel(BaseViewModel):
                     timezone_name=self._config.locale.timezone,
                 )
             )
+            due_changed_with_plan = (
+                prev_act is not None
+                and prev_act.plan is not None
+                and prev_act.fecha_entrega != due_d
+            )
+            msg = (
+                f"Cambios guardados en '{nombre.strip()}'. Si cambiaste la fecha de entrega, "
+                "puedes usar «Reorganizar plan» para ajustar las jornadas."
+                if due_changed_with_plan
+                else f"Cambios guardados en '{nombre.strip()}'."
+            )
             self._notifier.notify(
                 "Actividad actualizada",
-                f"Cambios guardados en '{nombre.strip()}'.",
+                msg,
                 NotificationLevel.SUCCESS,
             )
         except Exception as exc:
@@ -993,7 +1008,7 @@ class TasksViewModel(BaseViewModel):
             minutos, complejidad, justif, origen = res
             self.aiEstimateReady.emit(minutos, complejidad, justif)
             self._notifier.notify(
-                f"Carga estimada ({'IA' if origen == 'ia' else 'Determinista'}): {minutos} min",
+                f"Carga estimada ({'con IA' if origen == 'ia' else 'automática'}): {minutos} min",
                 f"Complejidad {complejidad} · {justif}",
                 NotificationLevel.INFO,
             )
@@ -1026,9 +1041,9 @@ class TasksViewModel(BaseViewModel):
             return
         self._set_busy(True)
         loading_msg = (
-            "Estructurando plan con IA y agendando sesiones deterministicamente..."
+            "Organizando plan con IA y agendando tus sesiones..."
             if use_ai
-            else "Generando plan determinista y agendando sesiones..."
+            else "Creando plan de desarrollo y agendando tus sesiones..."
         )
         self._shell_vm.showLoading(loading_msg, -1)
         cmd = GeneratePlanCommand(
@@ -1115,7 +1130,7 @@ class TasksViewModel(BaseViewModel):
         self._shell_vm.showLoading(loading_msg, -1)
         cmd = ReorganizePlanCommand(
             actividad_id=int(activity_id),
-            motivo_cambio=motivo.strip() or "Reorganización determinista de plan",
+            motivo_cambio=motivo.strip() or "Reorganización automática del plan",
             daily_load=build_daily_load_settings_snapshot(self._config),
             margin_table=build_margin_policy_table(self._config),
             completed_instruction_ids=tuple(int(x) for x in completed_instruction_ids),
@@ -1214,17 +1229,14 @@ class TasksViewModel(BaseViewModel):
             return
         target_state = bool(completada)
         instruction_ids: list[int] = []
-        for stage in version.get("etapas") or []:
-            if not isinstance(stage, dict):
+        for journey in version.get("jornadas") or []:
+            if not isinstance(journey, dict):
                 continue
-            for journey in stage.get("jornadas") or []:
-                if not isinstance(journey, dict):
-                    continue
-                if int(journey.get("id") or 0) == int(jornada_id):
-                    for ins in journey.get("instrucciones") or []:
-                        if isinstance(ins, dict) and bool(ins.get("completada")) != target_state:
-                            instruction_ids.append(int(ins["id"]))
-                    break
+            if int(journey.get("id") or 0) == int(jornada_id):
+                for ins in journey.get("instrucciones") or []:
+                    if isinstance(ins, dict) and bool(ins.get("completada")) != target_state:
+                        instruction_ids.append(int(ins["id"]))
+                break
         if not instruction_ids:
             return
         try:

@@ -150,14 +150,14 @@ Item {
 
     FileDialog {
         id: importIcsDialog
-        title: "Importar calendario iCalendar (.ics)"
+        title: "Importar archivo de calendario (.ics)"
         nameFilters: ["Calendario ICS (*.ics)", "Todos los archivos (*)"]
         onAccepted: syncVm.importIcsFile(selectedFile.toString())
     }
 
     FileDialog {
         id: exportIcsDialog
-        title: "Exportar calendario NEXORA (.ics)"
+        title: "Exportar calendario de NEXORA (.ics)"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "ics"
         nameFilters: ["Calendario ICS (*.ics)"]
@@ -243,6 +243,7 @@ Item {
 
         // Barra superior de pestanas + acciones rapidas
         RowLayout {
+            objectName: "tutorialSyncTabs"
             Layout.fillWidth: true
             spacing: 8
 
@@ -302,9 +303,10 @@ Item {
 
                     // Guia paso a paso interactiva + formulario de conexion
                     NexoraCard {
+                        objectName: "tutorialSyncConnectCard"
                         Layout.fillWidth: true
-                        title: "Conectar un calendario externo por enlace iCal (.ics)"
-                        subtitle: "Sin inicios de sesión OAuth, sin consolas de desarrollador y sin caducidad. Funciona con Google, Outlook, Apple iCloud y plataformas académicas."
+                        title: "Conectar un calendario externo por enlace"
+                        subtitle: "Sin iniciar sesión ni conceder permisos complejos. Funciona con Google Calendar, Outlook, Apple iCloud y plataformas académicas."
 
                         // Selector de proveedor
                         Flow {
@@ -455,7 +457,7 @@ Item {
                             }
 
                             Text {
-                                text: "Enlace iCal (.ics / webcal://):"
+                                text: "Enlace del calendario:"
                                 font.family: Theme.fontBody
                                 font.pixelSize: 12
                                 color: Theme.textPrimary
@@ -512,7 +514,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: "Privacidad Zero-Leak: tu enlace secreto se guarda cifrado en el almacén del sistema (keyring) y nunca en texto plano en la base de datos ni en los logs."
+                                text: "Privacidad protegida: tu enlace privado se guarda cifrado de forma segura en Windows y nunca queda visible en archivos ni registros."
                                 font.family: Theme.fontBody
                                 font.pixelSize: 11
                                 color: Theme.textSecondary
@@ -674,7 +676,7 @@ Item {
                     NexoraCard {
                         Layout.fillWidth: true
                         title: "Resumen de sincronización"
-                        subtitle: "Descarga condicional HTTPS con caché ETag / Last-Modified (HTTP 304) para minimizar tráfico y consumo"
+                        subtitle: "Actualización inteligente que solo descarga cambios nuevos para ahorrar datos y tiempo"
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -742,7 +744,7 @@ Item {
                     NexoraCard {
                         Layout.fillWidth: true
                         title: "Actualización automática y recordatorios"
-                        subtitle: "Configura cada cuánto se revisan tus calendarios suscritos y la anticipación de las alarmas VALARM al exportar"
+                        subtitle: "Configura cada cuánto se revisan tus calendarios vinculados y la anticipación de los recordatorios al exportar"
 
                         GridLayout {
                             Layout.fillWidth: true
@@ -788,7 +790,7 @@ Item {
                             }
 
                             Text {
-                                text: "Recordatorio VALARM predeterminado al exportar .ics (min):"
+                                text: "Recordatorio predeterminado al exportar calendario (min):"
                                 font.family: Theme.fontBody
                                 font.pixelSize: 12
                                 color: Theme.textPrimary
@@ -828,8 +830,8 @@ Item {
                     // Centro iCalendar (.ics) RFC 5545
                     NexoraCard {
                         Layout.fillWidth: true
-                        title: "Llevar tu agenda de NEXORA a tu calendario o celular (.ics)"
-                        subtitle: "Exportación RFC 5545 con zona horaria VTIMEZONE, excepciones EXDATE y recordatorios VALARM (5 min por defecto)"
+                        title: "Llevar tu agenda de NEXORA a tu calendario o celular"
+                        subtitle: "Exportación compatible con Google Calendar, Outlook y Apple Calendar, conservando zona horaria, excepciones y recordatorios"
 
                         Flow {
                             Layout.fillWidth: true
@@ -880,7 +882,7 @@ Item {
                             }
 
                             NexoraButton {
-                                text: "Guardar archivo .ics"
+                                text: "Guardar archivo de calendario"
                                 variant: "primary"
                                 enabled: !syncVm.busy
                                 onClicked: {
@@ -996,14 +998,14 @@ Item {
                             Layout.fillWidth: true
                             spacing: 12
                             NexoraButton {
-                                text: "Importar archivo .ics local (offline)"
+                                text: "Importar archivo de calendario local (sin conexión)"
                                 variant: "secondary"
                                 enabled: !syncVm.busy
                                 onClicked: importIcsDialog.open()
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: "Carga un archivo .ics guardado en tu equipo sin conexión a Internet (soporta RECURRENCE-ID y STATUS:CANCELLED)."
+                                text: "Carga un archivo de calendario guardado en tu equipo sin necesidad de internet (incluye eventos repetitivos y cancelaciones)."
                                 font.family: Theme.fontBody
                                 font.pixelSize: 12
                                 color: Theme.textSecondary
@@ -1033,14 +1035,14 @@ Item {
                         Layout.fillWidth: true
                         visible: syncVm.externalEvents.length === 0
                         title: "Sin eventos externos sincronizados"
-                        subtitle: "Cuando conectes un calendario por enlace .ics en la pestaña Conexiones, aquí verás los eventos que bloquean tu disponibilidad."
+                        subtitle: "Cuando conectes un calendario externo en la pestaña Conexiones, aquí verás los eventos que ocupan tu disponibilidad."
                     }
 
                     NexoraCard {
                         Layout.fillWidth: true
                         visible: syncVm.externalEvents.length > 0
                         title: "Eventos externos activos (" + syncVm.externalEvents.length + ")"
-                        subtitle: "Eventos de solo lectura integrados en Nivel 2 de disponibilidad (AvailabilityEngine y LoadBalancer)"
+                        subtitle: "Eventos de solo lectura integrados automáticamente para respetar tu tiempo ocupado"
 
                         Repeater {
                             model: syncVm.externalEvents

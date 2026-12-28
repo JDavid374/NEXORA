@@ -255,9 +255,10 @@ Item {
 
         // Barra superior: acciones, vista Lista/Kanban y filtros
         NexoraCard {
+            objectName: "tutorialTasksHeader"
             Layout.fillWidth: true
-            title: "Tasks · Gestión de actividades y planes de desarrollo (SIGA)"
-            subtitle: "100% offline · Registro asistido desde archivo, planes deterministas, replanificación en 12 pasos y PDF corporativo"
+            title: "Tasks · Gestión de actividades y planes de desarrollo"
+            subtitle: "Funciona sin conexión · Registro asistido desde archivo, planes por jornadas, reorganización inteligente y exportación PDF"
 
             RowLayout {
                 Layout.fillWidth: true
@@ -279,7 +280,7 @@ Item {
 
                 NexoraButton {
                     Layout.alignment: Qt.AlignBottom
-                    text: "Kanban"
+                    text: "Tablero"
                     variant: tasksVm.viewMode === "kanban" ? "primary" : "secondary"
                     onClicked: tasksVm.setViewMode("kanban")
                 }
@@ -355,7 +356,7 @@ Item {
 
                 NexoraBadge {
                     Layout.alignment: Qt.AlignBottom
-                    text: "Fase 4 · MVP v1.0"
+                    text: "v1.4.0"
                     tone: Theme.tasksAccent
                 }
             }
@@ -369,6 +370,7 @@ Item {
 
             // === IZQUIERDA: Vista Lista o Kanban ===
             NexoraCard {
+                objectName: "tutorialTasksList"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 380
@@ -574,6 +576,7 @@ Item {
 
             // === DERECHA: Detalle de Actividad, Plan de Desarrollo, Adjuntos e Historial ===
             NexoraCard {
+                objectName: "tutorialTasksDetail"
                 Layout.fillWidth: false
                 Layout.fillHeight: true
                 Layout.preferredWidth: 480
@@ -622,8 +625,8 @@ Item {
                             onClicked: tasksVm.logTime(tasksVm.selectedActivityId, 30, -1)
                         }
                         NexoraButton {
-                            text: "Editar"
-                            variant: "ghost"
+                            text: "Editar actividad"
+                            variant: "secondary"
                             onClicked: root.openEditActivityForm(tasksVm.selectedActivity)
                         }
                         NexoraButton {
@@ -679,7 +682,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "Esta actividad aún no tiene un Plan de Desarrollo SIGA. Puedes generarlo deterministamente (100% offline) o estructurarlo con IA si está configurada; los horarios siempre se asignan de forma determinista."
+                                    text: "Esta actividad aún no tiene un plan de desarrollo. Puedes generarlo automáticamente sin conexión o apoyarte en la IA si la tienes activada; tus horarios siempre se organizan de forma segura."
                                     font.family: Theme.fontBody
                                     font.pixelSize: 12
                                     color: Theme.textSecondary
@@ -693,8 +696,8 @@ Item {
                                 }
                                 NexoraButton {
                                     text: (intelligenceVm.aiEnabled && genPlanUseAiCheck.checked)
-                                          ? "Generar plan con IA + horarios deterministas"
-                                          : "Generar plan determinista (SIGA)"
+                                          ? "Generar plan con IA"
+                                          : "Generar plan de desarrollo"
                                     variant: "primary"
                                     enabled: !tasksVm.busy
                                     onClicked: {
@@ -716,8 +719,14 @@ Item {
                                 visible: Boolean(tasksVm.selectedActivity.has_plan)
                                 Layout.fillWidth: true
                                 spacing: 8
+                                onVisibleChanged: {
+                                    if (visible && appShell) {
+                                        appShell.requestTutorialIfNeeded("tasks_plan")
+                                    }
+                                }
 
                                 Flow {
+                                    objectName: "tutorialTasksPlanVersions"
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Repeater {
@@ -732,6 +741,7 @@ Item {
                                 }
 
                                 RowLayout {
+                                    objectName: "tutorialTasksPlanButtons"
                                     Layout.fillWidth: true
                                     spacing: 6
 
@@ -949,6 +959,12 @@ Item {
                                     }
                                 }
 
+                                // Bloque desde Jornada actual + listado de jornadas (objetivo de auto-scroll del tutorial)
+                                ColumnLayout {
+                                    objectName: "tutorialTasksPlanCurrentJourney"
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
                                 // Indicador de jornada actual del plan
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -1135,6 +1151,7 @@ Item {
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }

@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 
 from nexora.application.dto.assisgo_dto import (
     AssisGoTurnResult,
@@ -49,17 +52,26 @@ from nexora.presentation.viewmodels.tasks_vm import build_margin_policy_table
 logger = logging.getLogger("nexora.presentation.assisgo_vm")
 
 
-def _conv_to_dict(c: Conversacion) -> dict[str, Any]:
+def _format_local_dt(dt: datetime, tz_name: str, fmt: str = "%d/%m/%Y %H:%M") -> str:
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    try:
+        local_dt = aware.astimezone(ZoneInfo(tz_name))
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        local_dt = aware.astimezone()
+    return local_dt.strftime(fmt)
+
+
+def _conv_to_dict(c: Conversacion, tz_name: str = "America/Bogota") -> dict[str, Any]:
     return {
         "id": int(c.id or -1),
         "titulo": c.titulo,
         "contexto_modulo": c.contexto_modulo,
         "tokens_acumulados": int(c.tokens_acumulados),
-        "updated_at": c.updated_at.strftime("%d/%m %H:%M"),
+        "updated_at": _format_local_dt(c.updated_at, tz_name, "%d/%m/%Y %H:%M"),
     }
 
 
-def _msg_to_dict(m: MensajeConversacion) -> dict[str, Any]:
+def _msg_to_dict(m: MensajeConversacion, tz_name: str = "America/Bogota") -> dict[str, Any]:
     return {
         "id": int(m.id or -1),
         "rol": m.rol.value,
@@ -67,7 +79,7 @@ def _msg_to_dict(m: MensajeConversacion) -> dict[str, Any]:
         "tokens_total": int(m.tokens_in + m.tokens_out),
         "proveedor": m.proveedor,
         "modelo": m.modelo,
-        "hora": m.created_at.strftime("%H:%M"),
+        "hora": _format_local_dt(m.created_at, tz_name, "%d/%m/%Y %H:%M"),
     }
 
 
@@ -152,6 +164,8 @@ class AssisGoViewModel(BaseViewModel):
         self._streaming_text: str = ""
         self._cancel_event = threading.Event()
         self._pending_prompt_after_notice: str = ""
+        self._pending_title_user_prompt: str = ""
+        self._is_first_turn_for_title: bool = False
 
         self._active_context_ref: AssisGoContextRef | None = None
         self._latest_reminder: dict[str, Any] = {}
@@ -229,6 +243,13 @@ class AssisGoViewModel(BaseViewModel):
     def activeConversationTitle(self) -> str:
         return self._active_conversation_title
 
+    @Property(str, notify=conversationsChanged)
+    def defaultShareBaseName(self) -> str:
+        raw = self._active_conversation_title or "Conversacion"
+        safe = "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else " " for ch in raw)
+        compact = " ".join(safe.split())[:50] or "Conversacion"
+        return f"Chat NEXORA - {compact}"
+
     @Property(list, notify=messagesChanged)
     def messages(self) -> list[dict[str, Any]]:
         return list(self._messages)
@@ -286,8 +307,9 @@ class AssisGoViewModel(BaseViewModel):
 
     @Slot()
     def refreshAll(self) -> None:
+        tz_name = self._config_getter().locale.timezone
         convs = self._manage_convs_uc.list_conversations(limit=30)
-        self._conversations = [_conv_to_dict(c) for c in convs]
+        self._conversations = [_conv_to_dict(c, tz_name) for c in convs]
         if self._active_conversation_id > 0:
             exists = any(c["id"] == self._active_conversation_id for c in self._conversations)
             if not exists:
@@ -313,8 +335,9 @@ class AssisGoViewModel(BaseViewModel):
             self._messages = []
             self._write_operations = []
         else:
+            tz_name = self._config_getter().locale.timezone
             self._active_conversation_title = detail.conversation.titulo
-            self._messages = [_msg_to_dict(m) for m in detail.messages]
+            self._messages = [_msg_to_dict(m, tz_name) for m in detail.messages]
             self._write_operations = [
                 _op_to_dict(op)
                 for op in detail.operations
@@ -493,6 +516,8 @@ class AssisGoViewModel(BaseViewModel):
         daily_load = build_daily_load_settings_snapshot(cfg)
         margin_table = _build_margin_table(cfg)
         conv_id = self._active_conversation_id if self._active_conversation_id > 0 else None
+        self._is_first_turn_for_title = conv_id is None
+        self._pending_title_user_prompt = prompt if conv_id is None else ""
         context_ref = self._active_context_ref
         attachments = tuple(self._attachments)
 
@@ -504,16 +529,20 @@ class AssisGoViewModel(BaseViewModel):
             self.attachmentsChanged.emit()
 
         # Mostrar de inmediato el mensaje del usuario en UI (optimista) mientras llega el stream
+        optimistic_text = prompt
+        if attachments:
+            att_labels = " · ".join(f"📎 {a.filename}" for a in attachments)
+            optimistic_text = f"{att_labels}\n\n{prompt}"
         self._messages = [
             *self._messages,
             {
                 "id": -1,
                 "rol": "user",
-                "contenido": prompt,
+                "contenido": optimistic_text,
                 "tokens_total": 0,
                 "proveedor": "",
                 "modelo": "",
-                "hora": "",
+                "hora": _format_local_dt(datetime.now(UTC), cfg.locale.timezone, "%d/%m/%Y %H:%M"),
             },
         ]
         self.messagesChanged.emit()
@@ -580,6 +609,164 @@ class AssisGoViewModel(BaseViewModel):
         if result.conversation is not None and result.conversation.id is not None:
             self._active_conversation_id = int(result.conversation.id)
         self.refreshAll()
+
+        if (
+            self._is_first_turn_for_title
+            and result.conversation is not None
+            and result.conversation.id is not None
+            and self._ai_service.ai_enabled
+        ):
+            cid = int(result.conversation.id)
+            first_user_msg = self._pending_title_user_prompt
+            first_assistant_msg = (
+                result.assistant_message.contenido if result.assistant_message is not None else ""
+            )
+            self._is_first_turn_for_title = False
+            self._pending_title_user_prompt = ""
+            self._generate_conversation_title_async(cid, first_user_msg, first_assistant_msg)
+        else:
+            self._is_first_turn_for_title = False
+            self._pending_title_user_prompt = ""
+
+    def _generate_conversation_title_async(
+        self,
+        conversation_id: int,
+        user_prompt: str,
+        assistant_reply: str,
+    ) -> None:
+        """Genera un titulo breve (3-6 palabras) con IA en segundo plano tras el 1er turno."""
+        snippet_user = user_prompt.strip()[:300]
+        snippet_asst = assistant_reply.strip()[:300]
+        if not snippet_user:
+            return
+
+        def _work() -> str:
+            resp, _prov, _model = self._ai_service.chat_turn_step(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Genera un título muy breve en español (3 a 6 palabras) que resuma "
+                            "esta conversación. Responde únicamente con el título, sin comillas, "
+                            "sin prefijos y sin punto final."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Usuario: {snippet_user}\nAsistente: {snippet_asst}",
+                    },
+                ],
+                tools=None,
+                max_tokens=28,
+                stream=False,
+            )
+            raw = (resp.content or "").strip().splitlines()[0] if resp.content else ""
+            cleaned = raw.strip(" \"'«»*#:-.").strip()
+            return cleaned[:64]
+
+        def _on_ok(generated_title: str) -> None:
+            if not generated_title:
+                return
+            try:
+                self._manage_convs_uc.rename_conversation(conversation_id, generated_title)
+                self.refreshAll()
+            except Exception as exc:
+                logger.debug("No se pudo guardar título generado por IA: %s", exc)
+
+        def _on_err(err: str) -> None:
+            logger.debug("Título automático con IA omitido (se conserva título base): %s", err)
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    @Slot(str)
+    def copyMessageText(self, text: str) -> None:
+        """Copia el contenido del mensaje seleccionado al portapapeles del sistema."""
+        content = text.strip()
+        if not content:
+            return
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(content)
+            self._notifier.notify(
+                "Mensaje copiado",
+                "El texto se copió al portapapeles.",
+                NotificationLevel.INFO,
+            )
+
+    @Slot(int, str)
+    def resendMessage(self, message_id: int, new_text: str) -> None:
+        """Trunca el hilo desde `message_id` y reenvia el mensaje preservando el contexto previo."""
+        prompt = new_text.strip()
+        if not prompt or self._is_streaming:
+            return
+        cid = self._active_conversation_id
+        mid = int(message_id)
+        if cid > 0 and mid > 0:
+            self._manage_convs_uc.truncate_from_message(cid, mid)
+            self._load_active_conversation()
+        self.sendMessage(prompt)
+
+    @Slot(str)
+    def exportActiveConversationHtml(self, file_url_or_path: str) -> None:
+        """Exporta la conversacion activa como archivo HTML autocontenido para lectura en cualquier navegador."""
+        if self._active_conversation_id <= 0:
+            return
+        raw = file_url_or_path.strip()
+        if not raw:
+            return
+        path = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
+        try:
+            out = self._manage_convs_uc.export_conversation_html(self._active_conversation_id, path)
+            self._notifier.notify(
+                "Conversación exportada",
+                f"Se guardó «{out.name}». Puedes abrirlo o compartirlo sin necesitar NEXORA.",
+                NotificationLevel.SUCCESS,
+            )
+        except NexoraError as exc:
+            self._notifier.notify("No se pudo exportar", str(exc), NotificationLevel.WARNING)
+
+    @Slot(str)
+    def exportActiveConversationChatFile(self, file_url_or_path: str) -> None:
+        """Exporta la conversacion activa en formato portable .nexora-chat para abrir/continuar en NEXORA."""
+        if self._active_conversation_id <= 0:
+            return
+        raw = file_url_or_path.strip()
+        if not raw:
+            return
+        path = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
+        try:
+            out = self._manage_convs_uc.export_conversation_package(
+                self._active_conversation_id, path
+            )
+            self._notifier.notify(
+                "Chat guardado para compartir",
+                f"Se guardó «{out.name}». Quien tenga NEXORA podrá importarlo y continuar el chat.",
+                NotificationLevel.SUCCESS,
+            )
+        except NexoraError as exc:
+            self._notifier.notify("No se pudo exportar", str(exc), NotificationLevel.WARNING)
+
+    @Slot(str)
+    def importConversationChatFile(self, file_url_or_path: str) -> None:
+        """Importa un archivo .nexora-chat y lo abre como conversacion activa lista para continuar."""
+        if self._is_streaming:
+            return
+        raw = file_url_or_path.strip()
+        if not raw:
+            return
+        path = Path(QUrl(raw).toLocalFile()) if raw.startswith("file:") else Path(raw)
+        try:
+            created = self._manage_convs_uc.import_conversation_package(path)
+            if created.id is not None:
+                self._active_conversation_id = int(created.id)
+            self.refreshAll()
+            self._notifier.notify(
+                "Conversación importada",
+                f"Se importó «{created.titulo}». Ya puedes leerla o continuar escribiendo.",
+                NotificationLevel.SUCCESS,
+            )
+        except NexoraError as exc:
+            self._notifier.notify("No se pudo importar", str(exc), NotificationLevel.WARNING)
 
     def _on_turn_error(self, error_msg: str) -> None:
         self._is_streaming = False

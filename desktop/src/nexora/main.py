@@ -76,14 +76,29 @@ def _pump_splash(
     app.processEvents()
 
 
-def _set_windows_app_user_model_id() -> None:
-    """Asigna AppUserModelID explicito en Windows para mostrar el icono propio en la barra de tareas."""
+WINDOWS_APP_USER_MODEL_ID = "NEXORA.Desktop"
+
+
+def _set_windows_app_user_model_id(branding_dir: Path | None = None) -> None:
+    """Asigna y registra un AppUserModelID en Windows con nombre visible 'NEXORA' e icono."""
     if sys.platform != "win32":
         return
     try:
         import ctypes
+        import winreg
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NEXORA.Desktop.App.1")
+        reg_path = rf"Software\Classes\AppUserModelId\{WINDOWS_APP_USER_MODEL_ID}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, __app_name__)
+            if branding_dir is not None:
+                png_icon = branding_dir / "nexora.png"
+                ico_icon = branding_dir / "nexora.ico"
+                icon_file = png_icon if png_icon.exists() else ico_icon
+                if icon_file.exists():
+                    winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon_file.resolve()))
+                    winreg.SetValueEx(key, "IconBackgroundColor", 0, winreg.REG_SZ, "FF0F172A")
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_USER_MODEL_ID)
     except Exception:
         pass
 
@@ -170,14 +185,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     cli_args, qt_argv = parse_cli_args(argv)
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
-    _set_windows_app_user_model_id()
+    paths = resolve_app_paths()
+    _set_windows_app_user_model_id(paths.branding_dir)
     app = QApplication(qt_argv)
     app.styleHints().setWheelScrollLines(8)
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
     app.setOrganizationName(__app_name__)
-
-    paths = resolve_app_paths()
 
     app_icon = _load_app_icon(paths.branding_dir)
     if not app_icon.isNull():
@@ -186,6 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     qml_engine = QQmlApplicationEngine()
     engine: QQmlApplicationEngine | None = qml_engine
     splash_obj: object | None = None
+    tray_exit_obj: object | None = None
     root_window: object | None = None
     container: AppContainer | None = None
     tray_controller: SystemTrayController | None = None
@@ -193,7 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     disconnect_callbacks: list[Callable[[], object]] = []
 
     def _teardown_runtime() -> None:
-        nonlocal engine, splash_obj, root_window, tray_controller
+        nonlocal engine, splash_obj, tray_exit_obj, root_window, tray_controller
 
         # 1. Desconectar senales registradas en main() para evitar retencion de closures
         callbacks = list(disconnect_callbacks)
@@ -202,13 +217,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             with contextlib.suppress(RuntimeError, TypeError):
                 disconnect_cb()
 
-        # 2. Cerrar/destruir splash si aun sigue valido
-        if splash_obj is not None:
-            if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):
-                if isinstance(splash_obj, QWindow):
-                    splash_obj.hide()
-                splash_obj.deleteLater()
-            splash_obj = None
+        # 2. Cerrar/destruir splash y dialogo de salida desde bandeja si aun siguen validos
+        for transient in (splash_obj, tray_exit_obj):
+            if transient is not None and isinstance(transient, QObject) and shiboken6.isValid(transient):
+                if isinstance(transient, QWindow):
+                    transient.hide()
+                transient.deleteLater()
+        splash_obj = None
+        tray_exit_obj = None
 
         # 3. Destruir ventana raiz y motor QML ANTES de apagar/liberar el AppContainer
         current_engine = engine
@@ -310,6 +326,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             app.processEvents()
             time.sleep(0.015)
 
+        # Comprobacion silenciosa de actualizaciones al iniciar (timeout corto, nunca bloquea offline)
+        if not cli_args.dev_ephemeral and container.config.updates.auto_check_enabled:
+            from nexora.infrastructure.updates.github_updater import GitHubReleasesUpdater
+
+            startup_updater = GitHubReleasesUpdater(timeout_seconds=2.5)
+            if startup_updater.should_check_automatically(container.config.updates):
+                _pump_splash(app, splash_obj, "Comprobando actualizaciones...", 96)
+                startup_res = startup_updater.check_for_updates(
+                    current_version=__version__,
+                    skipped_version=container.config.updates.skipped_version,
+                    timeout_seconds=2.5,
+                )
+                container.settings_vm.apply_startup_update_result(startup_res)
+
         if splash_obj is not None:
             if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):
                 if isinstance(splash_obj, QWindow):
@@ -378,8 +408,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 active_tray.set_notifications_paused(new_paused)
 
             def _quit_from_tray() -> None:
-                active_container.shell_vm.prepareShutdown()
+                nonlocal tray_exit_obj
                 active_tray.cleanup()
+                tray_exit_qml = paths.qml_dir / "components" / "NexoraTrayExitSplash.qml"
+                if tray_exit_qml.exists() and shiboken6.isValid(qml_engine):
+                    comp_exit = QQmlComponent(qml_engine, QUrl.fromLocalFile(str(tray_exit_qml)))
+                    exit_win = comp_exit.create()
+                    if exit_win is not None:
+                        tray_exit_obj = exit_win
+                        if isinstance(exit_win, QWindow) and not app_icon.isNull():
+                            exit_win.setIcon(app_icon)
+
+                        def _finish_tray_quit() -> None:
+                            nonlocal tray_exit_obj
+                            if isinstance(exit_win, QObject) and shiboken6.isValid(exit_win):
+                                if isinstance(exit_win, QWindow):
+                                    exit_win.hide()
+                                exit_win.deleteLater()
+                                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                                app.processEvents()
+                            tray_exit_obj = None
+                            active_container.shell_vm.prepareShutdown()
+                            app.quit()
+
+                        exit_win.shutdownReady.connect(_finish_tray_quit)  # type: ignore[attr-defined]
+                        return
+
+                active_container.shell_vm.prepareShutdown()
                 app.quit()
 
             def _on_settings_changed_for_tray() -> None:

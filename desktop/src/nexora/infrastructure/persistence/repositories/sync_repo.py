@@ -220,6 +220,7 @@ class SyncRepository:
                 select(func.count(EventoCalendarioORM.id)).where(
                     EventoCalendarioORM.usuario_id == uid,
                     EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
+                    EventoCalendarioORM.eliminado_localmente.is_(False),
                 )
             )
             or 0

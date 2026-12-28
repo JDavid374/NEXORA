@@ -45,6 +45,8 @@ def test_main_qml_loads_without_warnings_and_hot_switches_themes(
         roots = engine.rootObjects()
         assert len(roots) == 1
         assert warnings == [], f"Advertencias QML inesperadas: {warnings}"
+        # El menu lateral inicia expandido por defecto y no se colapsa automaticamente al arrancar
+        assert container.shell_vm.sidebarCollapsed is False
 
         # Cambio en caliente de los 3 temas sin reiniciar
         container.theme_controller.setThemeMode("dark")
@@ -400,5 +402,149 @@ def test_phase2_builder_and_my_schedule_viewmodels_and_qml_zero_warnings(
         container.router.navigate("planner")
         assert len(engine.rootObjects()) == 1
         assert warnings == [], f"Warnings QML en Fase 2 Planner: {warnings}"
+    finally:
+        teardown_qml_session(engine, container)
+
+
+def test_interactive_module_tutorials_persist_in_config_and_only_run_once(
+    qapp: object, tmp_path: Path
+) -> None:
+    """Valida el sistema de tutoriales con foco por modulo y persistencia en nexora_config.json."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    _ = qapp
+    cfg_dir = tmp_path / "cfg"
+    data_dir = tmp_path / "data"
+
+    container = build_app_container(config_dir_override=cfg_dir, data_dir_override=data_dir)
+    engine = QQmlApplicationEngine()
+    warnings: list[str] = []
+    engine.warnings.connect(lambda ws: warnings.extend([w.toString() for w in ws]))
+
+    try:
+        # 1. Por defecto todos los tutoriales y sub-tutoriales inician en False
+        for mod in (
+            "dashboard",
+            "planner",
+            "planner_historical",
+            "planner_builder",
+            "planner_results",
+            "tasks",
+            "tasks_plan",
+            "sync",
+            "intelligence",
+            "settings",
+        ):
+            assert container.shell_vm.shouldShowTutorial(mod) is True
+
+        wire_qml_engine(engine, container)
+        root = engine.rootObjects()[0]
+        assert isinstance(root, QObject)
+        root.show()  # type: ignore[attr-defined]
+
+        # Esperar el disparo automatico del tutorial de Dashboard al abrir por primera vez
+        overlay = root.findChild(QObject, "nexoraTutorialOverlay")
+        assert overlay is not None
+        QTest.qWait(400)
+        assert overlay.property("active") is True
+        assert overlay.property("activeModule") == "dashboard"
+        assert overlay.property("hasSpotlight") is True
+
+        # Recorrer todos los pasos del Dashboard hasta el ultimo (panel izquierdo) sin cambiar de modulo
+        raw_steps = overlay.property("steps")
+        steps_list = raw_steps.toVariant() if hasattr(raw_steps, "toVariant") else raw_steps
+        assert len(steps_list) == 6
+        for _ in range(len(steps_list) - 1):
+            QMetaObject.invokeMethod(overlay, "nextStep")
+            QTest.qWait(30)
+        assert overlay.property("isLastStep") is True
+        assert container.router.currentModule == "dashboard"
+        raw_cur = overlay.property("currentStep")
+        cur_step = raw_cur.toVariant() if hasattr(raw_cur, "toVariant") else raw_cur
+        assert cur_step["target"] == "tutorialSidebar"
+
+        # Finalizar tutorial del Dashboard -> persiste dashboard=True en nexora_config.json
+        QMetaObject.invokeMethod(overlay, "finish")
+        QTest.qWait(30)
+        assert overlay.property("active") is False
+
+        reloaded = ConfigManager(cfg_dir / "nexora_config.json").load()
+        assert reloaded.tutorials.dashboard is True
+        assert reloaded.tutorials.planner is False
+        assert reloaded.tutorials.tasks is False
+        assert reloaded.tutorials.sync is False
+        assert reloaded.tutorials.intelligence is False
+        assert reloaded.tutorials.settings is False
+
+        # Entrar a Planner por primera vez -> activa su propio tutorial y al omitir guarda True
+        container.router.navigate("planner")
+        QTest.qWait(400)
+        assert overlay.property("active") is True
+        assert overlay.property("activeModule") == "planner"
+        QMetaObject.invokeMethod(overlay, "skip")
+        QTest.qWait(30)
+        assert overlay.property("active") is False
+
+        reloaded2 = ConfigManager(cfg_dir / "nexora_config.json").load()
+        assert reloaded2.tutorials.planner is True
+
+        # Volver a Dashboard y luego a Planner -> ya no se muestran nuevamente
+        container.router.navigate("dashboard")
+        QTest.qWait(380)
+        assert overlay.property("active") is False
+        container.router.navigate("planner")
+        QTest.qWait(380)
+        assert overlay.property("active") is False
+
+        # Entrar a Configuracion -> 5 pasos con auto-scroll por todos los apartados
+        container.router.navigate("settings")
+        QTest.qWait(400)
+        assert overlay.property("active") is True
+        assert overlay.property("activeModule") == "settings"
+        raw_set_steps = overlay.property("steps")
+        set_steps = raw_set_steps.toVariant() if hasattr(raw_set_steps, "toVariant") else raw_set_steps
+        assert len(set_steps) == 5
+        for _ in range(len(set_steps) - 1):
+            QMetaObject.invokeMethod(overlay, "nextStep")
+            QTest.qWait(30)
+        assert overlay.property("isLastStep") is True
+        QMetaObject.invokeMethod(overlay, "finish")
+        QTest.qWait(30)
+        assert ConfigManager(cfg_dir / "nexora_config.json").load().tutorials.settings is True
+
+        # Sub-tutorial de Generar horario (planner_builder) al cambiar a subvista 2
+        container.router.navigate("planner")
+        QTest.qWait(60)
+        container.shell_vm.requestTutorialIfNeeded("planner_builder")
+        QTest.qWait(380)
+        assert overlay.property("active") is True
+        assert overlay.property("activeModule") == "planner_builder"
+        QMetaObject.invokeMethod(overlay, "finish")
+        QTest.qWait(30)
+        assert ConfigManager(cfg_dir / "nexora_config.json").load().tutorials.planner_builder is True
+
+        # Ventanita flotante sin oscurecimiento al abrir AssisGo por primera vez
+        intro_card = root.findChild(QObject, "nexoraAssisGoIntroCard")
+        assert intro_card is not None
+        assert intro_card.property("active") is False
+        container.shell_vm.toggleAssisGoDrawer()
+        QTest.qWait(40)
+        assert intro_card.property("active") is True
+        intro_card.setProperty("active", False)
+        intro_card.acknowledged.emit()  # type: ignore[attr-defined]
+        QTest.qWait(30)
+        assert ConfigManager(cfg_dir / "nexora_config.json").load().tutorials.assisgo is True
+
+        # Reiniciar tutoriales vuelve todos a False en nexora_config.json
+        container.shell_vm.resetAllTutorials()
+        reloaded3 = ConfigManager(cfg_dir / "nexora_config.json").load()
+        assert reloaded3.tutorials.dashboard is False
+        assert reloaded3.tutorials.planner is False
+        assert reloaded3.tutorials.planner_builder is False
+        assert reloaded3.tutorials.settings is False
+        assert reloaded3.tutorials.assisgo is False
+
+        assert warnings == [], f"Warnings QML inesperados en tutoriales: {warnings}"
     finally:
         teardown_qml_session(engine, container)

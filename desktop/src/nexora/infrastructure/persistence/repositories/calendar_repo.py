@@ -76,6 +76,8 @@ def _orm_to_event(row: EventoCalendarioORM) -> EventoCalendario:
         recurrence_instance_date=row.recurrence_instance_date,
         external_uid=row.external_uid,
         color_hex=row.color_hex,
+        editado_localmente=bool(getattr(row, "editado_localmente", False)),
+        eliminado_localmente=bool(getattr(row, "eliminado_localmente", False)),
     )
 
 
@@ -144,6 +146,8 @@ class CalendarRepository:
             recurrence_instance_date=event.recurrence_instance_date,
             external_uid=event.external_uid,
             color_hex=event.color_hex,
+            editado_localmente=bool(event.editado_localmente),
+            eliminado_localmente=bool(event.eliminado_localmente),
         )
         self._session.add(row)
         self._session.flush()
@@ -179,11 +183,6 @@ class CalendarRepository:
                 "sesión de trabajo de Tasks (versión vigente o histórica) desde el calendario. "
                 "Gestiona los cambios mediante «Reorganizar plan» en el módulo Tasks."
             )
-        if self.is_external_sync_event(int(event_id)):
-            raise DomainValidationError(
-                f"Operación denegada: no se puede {action_label} un evento externo sincronizado "
-                "por enlace iCal (.ics, solo lectura). Edítalo en tu calendario externo y sincroniza."
-            )
 
     def update_event(self, event: EventoCalendario) -> EventoCalendario:
         if event.id is None:
@@ -193,7 +192,10 @@ class CalendarRepository:
         row = self._session.get(EventoCalendarioORM, int(event.id))
         if row is None:
             raise PersistenceError(f"Evento de calendario #{event.id} no encontrado.")
-        row.tipo_evento = event.tipo_evento.value
+        is_ext_sync = row.tipo_evento == CalendarEventType.EXTERNO_SYNC.value
+        row.tipo_evento = (
+            CalendarEventType.EXTERNO_SYNC.value if is_ext_sync else event.tipo_evento.value
+        )
         row.titulo = event.titulo.strip()
         row.descripcion = event.descripcion.strip()
         row.ubicacion_texto = event.ubicacion_texto.strip()
@@ -201,7 +203,9 @@ class CalendarRepository:
         row.fin_utc = _to_utc(event.fin_utc)
         row.todo_el_dia = bool(event.todo_el_dia)
         row.bloquea_disponibilidad = bool(event.bloquea_disponibilidad)
-        row.referencia_entidad_id = event.referencia_entidad_id
+        row.referencia_entidad_id = (
+            row.referencia_entidad_id if is_ext_sync else event.referencia_entidad_id
+        )
         row.recurrencia_rrule = (
             event.recurrencia_rrule.strip() if event.recurrencia_rrule else None
         )
@@ -209,6 +213,12 @@ class CalendarRepository:
         row.recurrencia_padre_id = event.recurrencia_padre_id
         row.recurrence_instance_date = event.recurrence_instance_date
         row.color_hex = event.color_hex
+        if is_ext_sync:
+            row.editado_localmente = True
+            row.eliminado_localmente = False
+        else:
+            row.editado_localmente = bool(event.editado_localmente)
+            row.eliminado_localmente = bool(event.eliminado_localmente)
         self._session.flush()
         return _orm_to_event(row)
 
@@ -221,6 +231,12 @@ class CalendarRepository:
         if row is None:
             return False
         self._assert_not_task_managed_event(int(event_id), "eliminar")
+        if row.tipo_evento == CalendarEventType.EXTERNO_SYNC.value:
+            if row.eliminado_localmente:
+                return False
+            row.eliminado_localmente = True
+            self._session.flush()
+            return True
         self._session.delete(row)
         self._session.flush()
         return True
@@ -259,14 +275,15 @@ class CalendarRepository:
             )
             self._session.add(row)
         else:
-            row.titulo = event.titulo.strip()[:220] or "Evento externo"
-            row.descripcion = event.descripcion.strip()
-            row.ubicacion_texto = event.ubicacion_texto.strip()[:200]
-            row.inicio_utc = _to_utc(event.inicio_utc)
-            row.fin_utc = _to_utc(event.fin_utc)
-            row.todo_el_dia = bool(event.todo_el_dia)
-            row.bloquea_disponibilidad = bool(event.bloquea_disponibilidad)
-            row.color_hex = event.color_hex or row.color_hex or "#475569"
+            if not (row.eliminado_localmente or row.editado_localmente):
+                row.titulo = event.titulo.strip()[:220] or "Evento externo"
+                row.descripcion = event.descripcion.strip()
+                row.ubicacion_texto = event.ubicacion_texto.strip()[:200]
+                row.inicio_utc = _to_utc(event.inicio_utc)
+                row.fin_utc = _to_utc(event.fin_utc)
+                row.todo_el_dia = bool(event.todo_el_dia)
+                row.bloquea_disponibilidad = bool(event.bloquea_disponibilidad)
+                row.color_hex = event.color_hex or row.color_hex or "#475569"
         self._session.flush()
         return _orm_to_event(row), created
 
@@ -298,12 +315,15 @@ class CalendarRepository:
         *,
         subscription_id: int | None = None,
         usuario_id: int | None = None,
+        include_locally_deleted: bool = False,
     ) -> list[EventoCalendario]:
         uid = usuario_id if usuario_id is not None else self.get_default_user_id()
         stmt = select(EventoCalendarioORM).where(
             EventoCalendarioORM.usuario_id == uid,
             EventoCalendarioORM.tipo_evento == CalendarEventType.EXTERNO_SYNC.value,
         )
+        if not include_locally_deleted:
+            stmt = stmt.where(EventoCalendarioORM.eliminado_localmente.is_(False))
         if subscription_id is not None:
             stmt = stmt.where(EventoCalendarioORM.referencia_entidad_id == int(subscription_id))
         rows = self._session.scalars(
@@ -453,6 +473,11 @@ class CalendarRepository:
                 if scoped_parent_uid is None:
                     master_id_by_uid[scoped_uid] = int(row.id)
             else:
+                if bool(existing.eliminado_localmente) or bool(existing.editado_localmente):
+                    # Proteger modificaciones o eliminaciones hechas localmente en NEXORA
+                    if scoped_parent_uid is None:
+                        master_id_by_uid[scoped_uid] = int(existing.id)
+                    continue
                 changed = (
                     existing.titulo != new_title
                     or existing.descripcion != new_desc
@@ -497,9 +522,12 @@ class CalendarRepository:
         *,
         usuario_id: int | None = None,
         include_superseded_plan_events: bool = False,
+        include_locally_deleted: bool = False,
     ) -> list[EventoCalendario]:
         uid = usuario_id if usuario_id is not None else self.get_default_user_id()
         stmt = select(EventoCalendarioORM).where(EventoCalendarioORM.usuario_id == uid)
+        if not include_locally_deleted:
+            stmt = stmt.where(EventoCalendarioORM.eliminado_localmente.is_(False))
         if not include_superseded_plan_events:
             # A4-01: excluir eventos de sesiones que solo pertenecen a versiones historicas
             # reemplazadas sin borrar los registros ORM ni alterar las referencias historicas.
@@ -542,6 +570,8 @@ class CalendarRepository:
         existing = set(_parse_exdates(row.exdates_json))
         existing.add(target_d)
         row.exdates_json = _serialize_exdates(sorted(existing))
+        if row.tipo_evento == CalendarEventType.EXTERNO_SYNC.value:
+            row.editado_localmente = True
         self._session.flush()
         return _orm_to_event(row)
 

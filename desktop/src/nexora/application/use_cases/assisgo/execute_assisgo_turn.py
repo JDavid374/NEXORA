@@ -330,12 +330,16 @@ class ExecuteAssisGoTurnUseCase:
 
             assert conv.id is not None
             conv_id = int(conv.id)
+            visible_user_content = user_text
+            if cmd.attachments:
+                att_labels = " · ".join(f"📎 {a.filename}" for a in cmd.attachments)
+                visible_user_content = f"{att_labels}\n\n{user_text}"
             user_msg = uow.assisgo_repo.add_message(
                 MensajeConversacion(
                     id=None,
                     conversacion_id=conv_id,
                     rol=AssisGoMessageRole.USER,
-                    contenido=user_text,
+                    contenido=visible_user_content,
                 )
             )
             uow.commit()

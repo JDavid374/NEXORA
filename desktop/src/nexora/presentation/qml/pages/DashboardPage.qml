@@ -17,6 +17,7 @@ ScrollView {
 
         // Cabecera contextual conectada con Planner y Calendario (Fases 1-3)
         RowLayout {
+            objectName: "tutorialDashHeader"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -34,7 +35,7 @@ ScrollView {
                     color: Theme.textPrimary
                 }
                 Text {
-                    text: "Periodo: " + dashboardVm.activePeriodLabel + " · " + dashboardVm.activeScheduleLabel + " · " + ((typeof syncVm !== "undefined" && syncVm && syncVm.hasActiveSubscriptions) ? ("Sync iCal (" + syncVm.activeSubscriptionCount + ")") : "100% local")
+                    text: "Periodo: " + dashboardVm.activePeriodLabel + " · " + dashboardVm.activeScheduleLabel + " · " + ((typeof syncVm !== "undefined" && syncVm && syncVm.hasActiveSubscriptions) ? ("Calendarios vinculados (" + syncVm.activeSubscriptionCount + ")") : "Solo en este equipo")
                     font.family: Theme.fontBody
                     font.pixelSize: 13
                     color: Theme.textSecondary
@@ -44,7 +45,7 @@ ScrollView {
             }
 
             NexoraBadge {
-                text: "v1.3.2 · Fase 6 Sync"
+                text: "v1.4.0"
                 tone: Theme.syncAccent
             }
 
@@ -161,6 +162,7 @@ ScrollView {
 
             // Fila 1: Carga horaria semanal <-> Distribución semanal de tiempo
             RowLayout {
+                objectName: "tutorialDashWeeklyLoad"
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
@@ -169,7 +171,7 @@ ScrollView {
                     Layout.fillHeight: true
                     Layout.preferredWidth: 65
                     title: "Carga horaria semanal"
-                    subtitle: "Horas comprometidas reales (clases, eventos personales e .ics) frente al tope diario"
+                    subtitle: "Horas ocupadas (clases, eventos personales y calendarios vinculados) frente a tu límite diario"
 
                     NexoraBarChart {
                         Layout.fillWidth: true
@@ -198,6 +200,7 @@ ScrollView {
 
             // Fila 2: Agenda de hoy y próximas clases <-> Anillo de disponibilidad de hoy
             RowLayout {
+                objectName: "tutorialDashAgenda"
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
@@ -219,7 +222,7 @@ ScrollView {
 
                     Text {
                         visible: dashboardVm.todayAgenda.length === 0
-                        text: "No tienes compromisos programados para hoy. Puedes crear eventos o importar un .ics en Planner → Calendario."
+                        text: "No tienes compromisos programados para hoy. Puedes crear eventos o importar un calendario en Planner → Calendario."
                         font.family: Theme.fontBody
                         font.pixelSize: 12
                         color: Theme.textSecondary
@@ -374,11 +377,12 @@ ScrollView {
                 spacing: Theme.spaceMd
 
                 NexoraCard {
+                    objectName: "tutorialDashDeliveries"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.preferredWidth: 65
                     title: "Entregas próximas y actividades críticas"
-                    subtitle: "Seguimiento en vivo conectado con el módulo Tasks (SIGA)"
+                    subtitle: "Seguimiento en vivo de tus tareas y entregas"
 
                     Rectangle {
                         Layout.fillWidth: true

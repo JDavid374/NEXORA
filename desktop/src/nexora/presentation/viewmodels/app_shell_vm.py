@@ -31,6 +31,24 @@ class AppShellViewModel(BaseViewModel):
     toastRequested = Signal(str, str, str)
     trayStateChanged = Signal()
     minimizeToTrayRequested = Signal()
+    tutorialsChanged = Signal()
+    tutorialRequested = Signal(str)
+
+    _TUTORIAL_MODULES: frozenset[str] = frozenset(
+        {
+            "dashboard",
+            "planner",
+            "planner_historical",
+            "planner_builder",
+            "planner_results",
+            "tasks",
+            "tasks_plan",
+            "sync",
+            "intelligence",
+            "settings",
+            "assisgo",
+        }
+    )
 
     def __init__(
         self,
@@ -275,9 +293,50 @@ class AppShellViewModel(BaseViewModel):
         if self._shutdown_callback is not None:
             self._shutdown_callback()
 
+    @Slot(str, result=bool)
+    def shouldShowTutorial(self, module_key: str) -> bool:
+        """Indica si el tutorial del modulo aun no ha sido completado (false en nexora_config.json)."""
+        key = module_key.strip().lower()
+        if key not in self._TUTORIAL_MODULES:
+            return False
+        return not bool(getattr(self._config.tutorials, key, True))
+
+    @Slot(str)
+    def requestTutorialIfNeeded(self, tutorial_key: str) -> None:
+        """Solicita a la ventana principal mostrar un tutorial/sub-tutorial si aun esta en false."""
+        key = tutorial_key.strip().lower()
+        if self.shouldShowTutorial(key):
+            self.tutorialRequested.emit(key)
+
+    @Slot(str)
+    def markTutorialCompleted(self, module_key: str) -> None:
+        """Marca el tutorial del modulo como completado (true) y lo guarda en nexora_config.json."""
+        key = module_key.strip().lower()
+        if key not in self._TUTORIAL_MODULES:
+            return
+        if bool(getattr(self._config.tutorials, key, False)):
+            return
+        setattr(self._config.tutorials, key, True)
+        self._config_manager.save(self._config)
+        self.tutorialsChanged.emit()
+
+    @Slot()
+    def resetAllTutorials(self) -> None:
+        """Restablece todos los tutoriales a false para volver a mostrarlos al entrar a cada modulo."""
+        for key in self._TUTORIAL_MODULES:
+            setattr(self._config.tutorials, key, False)
+        self._config_manager.save(self._config)
+        self.tutorialsChanged.emit()
+        self._notifier.notify(
+            "Tutoriales reiniciados",
+            "Volverás a ver la guía interactiva la próxima vez que entres a cada sección.",
+            NotificationLevel.INFO,
+        )
+
     def reload_from_config(self, config: NexoraConfig) -> None:
         self._config = config
         self.windowStateChanged.emit()
         self.sidebarCollapsedChanged.emit()
         self.assisgoDrawerOpenChanged.emit()
         self.trayStateChanged.emit()
+        self.tutorialsChanged.emit()

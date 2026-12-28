@@ -33,7 +33,7 @@ Item {
     }
 
     function modeLabel(mode) {
-        if (mode === "local_sidecar") return "IA Local (llama.cpp)"
+        if (mode === "local_sidecar") return "IA en tu equipo"
         if (mode === "cloud") return "IA en la Nube"
         return "Desactivada (100% Determinista)"
     }
@@ -63,6 +63,7 @@ Item {
 
         // Barra superior de pestanas + estado IA
         RowLayout {
+            objectName: "tutorialIntelTabs"
             Layout.fillWidth: true
             spacing: 8
 
@@ -110,9 +111,10 @@ Item {
                     spacing: Theme.spaceMd
 
                     NexoraCard {
+                        objectName: "tutorialIntelRecs"
                         Layout.fillWidth: true
                         title: "Motor de recomendaciones proactivas"
-                        subtitle: "8 reglas deterministas 100% offline sobre entregas, jornadas atrasadas, sobrecarga, huecos libres y conflictos horarios"
+                        subtitle: "Análisis automático sin conexión sobre entregas, jornadas atrasadas, sobrecarga, huecos libres y cruces de horario"
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -130,7 +132,7 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             NexoraButton {
-                                text: "Recalcular offline"
+                                text: "Actualizar análisis"
                                 variant: "secondary"
                                 enabled: !intelligenceVm.busy
                                 onClicked: intelligenceVm.evaluateRecommendations(false)
@@ -152,7 +154,7 @@ Item {
                         subtitle: "Tu planificación actual no presenta entregas críticas acumuladas, cruces horarios ni jornadas atrasadas."
 
                         Text {
-                            text: "Puedes crear actividades en Tasks, importar horarios en Planner o probar escenarios en el Simulador What-If."
+                            text: "Puedes crear actividades en Tasks, importar horarios en Planner o probar cambios en el simulador de escenarios."
                             font.family: Theme.fontBody
                             font.pixelSize: 12
                             color: Theme.textSecondary
@@ -473,8 +475,8 @@ Item {
 
                     NexoraCard {
                         Layout.fillWidth: true
-                        title: "Simulador What-If (entorno aislado en memoria)"
-                        subtitle: "Evalúa cambios hipotéticos de horario o entregas con cero mutaciones en SQLite hasta que apruebes el escenario."
+                        title: "Simulador de escenarios (prueba segura)"
+                        subtitle: "Prueba cambios de horario o fechas de entrega sin modificar tus datos reales hasta que decidas aplicarlos."
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -788,7 +790,7 @@ Item {
                     NexoraCard {
                         Layout.fillWidth: true
                         title: "Estado de Inteligencia Artificial desacoplada"
-                        subtitle: "NEXORA opera 100% determinista por defecto. La IA es opcional y nunca asigna fechas ni horarios directamente."
+                        subtitle: "NEXORA funciona sin conexión por defecto. La IA es opcional y nunca cambia tus fechas ni horarios sin tu permiso."
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -809,7 +811,7 @@ Item {
                                           ? ("Proveedor: " + intelligenceVm.cloudProvider.toUpperCase() + " · Modelo: " + intelligenceVm.cloudModel + " · API Key: " + (intelligenceVm.maskedCloudApiKey || "No configurada"))
                                           : (intelligenceVm.aiMode === "local_sidecar"
                                              ? ("Modelo local: " + intelligenceVm.localModelLabel + " · Estado: " + (intelligenceVm.localIsRunning ? "En ejecución" : "En reposo (0 MB RAM)"))
-                                             : "Modo 100% offline: 0 MB RAM extra y 0 llamadas de red.")
+                                             : "Modo sin conexión: no consume memoria adicional ni usa internet.")
                                     font.family: Theme.fontBody
                                     font.pixelSize: 12
                                     color: Theme.textSecondary
@@ -828,8 +830,8 @@ Item {
 
                     NexoraCard {
                         Layout.fillWidth: true
-                        title: "Presupuesto mensual de tokens IA"
-                        subtitle: "Controlado en SQLite (TokenBudgetGuard). Al alcanzar el tope se detiene el consumo y se aplica fallback determinista."
+                        title: "Límite mensual de uso de IA"
+                        subtitle: "Controla cuánto puedes usar la IA cada mes. Al llegar al límite, el consumo se detiene automáticamente y la app sigue funcionando con normalidad."
 
                         RowLayout {
                             Layout.fillWidth: true

@@ -42,7 +42,7 @@ from nexora.infrastructure.persistence.database.orm_models import (
 )
 from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 
-HEAD_REVISION = "20261225_0016"
+HEAD_REVISION = "20261227_0017"
 EXPECTED_NON_ORM_ARCHIVE_TABLES: frozenset[str] = frozenset(
     {
         "sync_legacy_0011_conexiones_archive",

@@ -112,6 +112,8 @@ def serialize_external_event_for_fingerprint(ev: EventoCalendario) -> dict[str, 
             ev.recurrence_instance_date.isoformat() if ev.recurrence_instance_date else None
         ),
         "referencia_entidad_id": ev.referencia_entidad_id,
+        "editado_localmente": bool(ev.editado_localmente),
+        "eliminado_localmente": bool(ev.eliminado_localmente),
     }
 
 

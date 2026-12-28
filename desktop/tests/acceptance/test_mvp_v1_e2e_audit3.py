@@ -599,7 +599,8 @@ def test_mvp_v1_end_to_end_offline_acceptance_audit3(
             / "DashboardPage.qml"
         ).read_text(encoding="utf-8")
         assert (
-            ("MVP en validación" in dash_qml)
+            ("v1.4.0" in dash_qml)
+            or ("MVP en validación" in dash_qml)
             or ("Fase 5 Intelligence" in dash_qml)
             or ("Fase 6 Sync" in dash_qml)
         )

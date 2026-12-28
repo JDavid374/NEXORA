@@ -10,13 +10,25 @@ Item {
 
     property int activeTab: appRouter ? appRouter.getSubTab("planner") : 0
     property int builderSubView: appRouter ? appRouter.getSubTab("planner:builder") : 0 // 0 = Catalogo, 1 = Validacion historica, 2 = Generador HiGHS MILP
+    function triggerSubViewTutorialIfNeeded() {
+        if (!appShell || activeTab !== 0)
+            return
+        if (builderSubView === 1) {
+            appShell.requestTutorialIfNeeded("planner_historical")
+        } else if (builderSubView === 2) {
+            appShell.requestTutorialIfNeeded("planner_builder")
+        }
+    }
+
     onActiveTabChanged: {
         if (appRouter)
             appRouter.setSubTab("planner", activeTab)
+        triggerSubViewTutorialIfNeeded()
     }
     onBuilderSubViewChanged: {
         if (appRouter)
             appRouter.setSubTab("planner:builder", builderSubView)
+        triggerSubViewTutorialIfNeeded()
     }
     property bool pendingImportIsTarget: true
     property int editingMatchId: -1
@@ -236,6 +248,7 @@ Item {
 
         // Barra de pestanas principales del modulo Planner
         RowLayout {
+            objectName: "tutorialPlannerTabs"
             Layout.fillWidth: true
             spacing: 8
 
@@ -253,7 +266,7 @@ Item {
             Item { Layout.fillWidth: true }
 
             NexoraBadge {
-                text: "Fases 1–3 · Ingesta, HiGHS y Calendario"
+                text: "Oferta académica, horarios y calendario"
                 tone: Theme.plannerAccent
             }
         }
@@ -274,6 +287,7 @@ Item {
 
                     // Barra superior de acciones de importacion y periodos cargados
                     NexoraCard {
+                        objectName: "tutorialPlannerImportCard"
                         Layout.fillWidth: true
                         title: "Importación Academusoft 4.0 y periodos cargados"
                         subtitle: plannerImportVm.lastSummaryText
@@ -326,7 +340,7 @@ Item {
                             }
 
                             NexoraButton {
-                                text: "Generar horario (HiGHS)"
+                                text: "Generar horario"
                                 variant: root.builderSubView === 2 ? "primary" : "secondary"
                                 onClicked: {
                                     if (plannerImportVm.selectedPeriodId >= 0) {
@@ -472,6 +486,7 @@ Item {
 
                                             // Lista de asignaturas
                                             NexoraCard {
+                                                objectName: "tutorialPlannerCatalog"
                                                 Layout.preferredWidth: 360
                                                 Layout.fillHeight: true
                                                 title: "Asignaturas del periodo"
@@ -622,6 +637,7 @@ Item {
 
                                     // --- SUBVISTA 1: Panel de revision y validacion historica (con slide direccional por confianza) ---
                                     NexoraCard {
+                                        objectName: "tutorialPlannerHistoricalCard"
                                         visible: root.builderSubView === 1
                                         anchors.fill: parent
                                         title: "Validación de inferencias históricas (no confirmadas oficialmente)"

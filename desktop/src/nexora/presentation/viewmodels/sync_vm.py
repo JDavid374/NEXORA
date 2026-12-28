@@ -431,7 +431,7 @@ class SyncViewModel(BaseViewModel):
             elif res.not_modified:
                 self._notifier.notify(
                     f"«{res.subscription.nombre}» al día",
-                    "Sin cambios desde la última sincronización (HTTP 304).",
+                    "Tu calendario ya está al día (sin cambios nuevos).",
                     NotificationLevel.INFO,
                 )
             else:

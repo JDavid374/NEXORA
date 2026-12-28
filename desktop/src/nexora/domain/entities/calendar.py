@@ -29,6 +29,8 @@ class EventoCalendario:
     recurrence_instance_date: date | None = None
     external_uid: str | None = None
     color_hex: str | None = None
+    editado_localmente: bool = False
+    eliminado_localmente: bool = False
     is_cancelled: bool = False
     parent_external_uid: str | None = None
     legacy_external_uids: tuple[str, ...] = ()

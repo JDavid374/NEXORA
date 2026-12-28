@@ -52,12 +52,50 @@ RowLayout {
 
     // === COLUMNA IZQUIERDA: Seleccion de asignaturas, disciplinas, docentes y reglas ===
     Flickable {
+        id: leftConfigFlickable
         Layout.preferredWidth: 465
         Layout.fillHeight: true
         clip: true
         contentWidth: width
         contentHeight: leftConfigCol.implicitHeight + 12
         boundsBehavior: Flickable.StopAtBounds
+
+        // Evita el salto drastico hacia arriba cuando un Repeater reconstruye tarjetas de docentes/grupos
+        property real _lockedScrollY: -1
+        property bool _preservingScroll: false
+
+        function lockScrollPosition() {
+            _lockedScrollY = contentY
+            _preservingScroll = true
+            scrollRestoreTimer.restart()
+        }
+
+        function _applyLockedScroll() {
+            if (!_preservingScroll || _lockedScrollY < 0)
+                return
+            var maxY = Math.max(0, contentHeight - height)
+            var targetY = Math.max(0, Math.min(maxY, _lockedScrollY))
+            if (Math.abs(contentY - targetY) > 0.5) {
+                contentY = targetY
+            }
+        }
+
+        onContentHeightChanged: {
+            if (_preservingScroll) {
+                _applyLockedScroll()
+            }
+        }
+
+        Timer {
+            id: scrollRestoreTimer
+            interval: 60
+            repeat: false
+            onTriggered: {
+                leftConfigFlickable._applyLockedScroll()
+                leftConfigFlickable._preservingScroll = false
+                leftConfigFlickable._lockedScrollY = -1
+            }
+        }
 
         ColumnLayout {
             id: leftConfigCol
@@ -66,6 +104,7 @@ RowLayout {
 
             // 1. Seleccion de asignaturas objetivo
             NexoraCard {
+                objectName: "tutorialBuilderSubjects"
                 Layout.fillWidth: true
                 title: "1. Asignaturas objetivo (" + plannerBuilderVm.selectedSubjectsCount + " seleccionadas)"
                 subtitle: plannerBuilderVm.activePeriodCode.length > 0
@@ -257,10 +296,13 @@ RowLayout {
                                             text: modelData.name + (modelData.is_official ? "" : " (Inf.)")
                                             implicitHeight: 26
                                             variant: modelData.selected ? "primary" : "secondary"
-                                            onClicked: plannerBuilderVm.toggleDiscipline(
-                                                subjPrefRow.modelData.codigo,
-                                                modelData.name
-                                            )
+                                            onClicked: {
+                                                leftConfigFlickable.lockScrollPosition()
+                                                plannerBuilderVm.toggleDiscipline(
+                                                    subjPrefRow.modelData.codigo,
+                                                    modelData.name
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -300,7 +342,10 @@ RowLayout {
                                     text: "Docente: Indiferente"
                                     implicitHeight: 24
                                     variant: subjPrefRow.modelData.preferred_level === "indiferente" ? "primary" : "ghost"
-                                    onClicked: plannerBuilderVm.setTeacherPreference(subjPrefRow.modelData.codigo, "", "", "indiferente")
+                                    onClicked: {
+                                        leftConfigFlickable.lockScrollPosition()
+                                        plannerBuilderVm.setTeacherPreference(subjPrefRow.modelData.codigo, "", "", "indiferente")
+                                    }
                                 }
 
                                 Repeater {
@@ -337,6 +382,7 @@ RowLayout {
                                                     implicitHeight: 24
                                                     variant: teacherLevel === "preferido" ? "primary" : (teacherLevel === "alternativo" ? "primary" : "secondary")
                                                     onClicked: {
+                                                        leftConfigFlickable.lockScrollPosition()
                                                         if (!isChosen) {
                                                             var nextLevel = subjPrefRow.modelData.preferred_level === "preferido" ? "alternativo" : "preferido"
                                                             plannerBuilderVm.setTeacherPreference(
@@ -379,7 +425,10 @@ RowLayout {
                                     text: "Docente: Indiferente"
                                     implicitHeight: 24
                                     variant: subjPrefRow.modelData.preferred_level === "indiferente" ? "primary" : "ghost"
-                                    onClicked: plannerBuilderVm.setTeacherPreference(subjPrefRow.modelData.codigo, "", "", "indiferente")
+                                    onClicked: {
+                                        leftConfigFlickable.lockScrollPosition()
+                                        plannerBuilderVm.setTeacherPreference(subjPrefRow.modelData.codigo, "", "", "indiferente")
+                                    }
                                 }
 
                                 Repeater {
@@ -396,6 +445,7 @@ RowLayout {
                                         implicitHeight: 24
                                         variant: isChosen ? "primary" : "secondary"
                                         onClicked: {
+                                            leftConfigFlickable.lockScrollPosition()
                                             if (!isChosen) {
                                                 var nextLevel = subjPrefRow.modelData.preferred_level === "preferido" ? "alternativo" : "preferido"
                                                 plannerBuilderVm.setTeacherPreference(
@@ -450,9 +500,12 @@ RowLayout {
                                         text: "Grupo: Automático"
                                         implicitHeight: 24
                                         variant: subjPrefRow.modelData.selected_group_mode === "ninguno" ? "primary" : "ghost"
-                                        onClicked: plannerBuilderVm.selectSubjectGroup(
-                                            subjPrefRow.modelData.codigo, -1, "ninguno"
-                                        )
+                                        onClicked: {
+                                            leftConfigFlickable.lockScrollPosition()
+                                            plannerBuilderVm.selectSubjectGroup(
+                                                subjPrefRow.modelData.codigo, -1, "ninguno"
+                                            )
+                                        }
                                     }
 
                                     Repeater {
@@ -467,6 +520,7 @@ RowLayout {
                                                      ? "danger"
                                                      : (modelData.mode === "preferido" ? "primary" : "secondary")
                                             onClicked: {
+                                                leftConfigFlickable.lockScrollPosition()
                                                 if (modelData.mode === "ninguno") {
                                                     plannerBuilderVm.selectSubjectGroup(
                                                         subjPrefRow.modelData.codigo,
@@ -498,6 +552,7 @@ RowLayout {
 
             // 3. Restricciones duras vs. Preferencias blandas (layout responsivo sin recortes)
             NexoraCard {
+                objectName: "tutorialBuilderRules"
                 Layout.fillWidth: true
                 clip: true
                 title: "3. Reglas duras vs. blandas"
@@ -805,16 +860,27 @@ RowLayout {
         }
     }
 
-    // === COLUMNA DERECHA: Ejecucion HiGHS, Plan B, Comparador Top-K y Previsualizacion ===
+    // === COLUMNA DERECHA: Ejecucion, Plan B, Comparador de opciones y Previsualizacion ===
     ColumnLayout {
+        objectName: "tutorialBuilderRightPanel"
         Layout.fillWidth: true
         Layout.fillHeight: true
         spacing: Theme.spaceMd
 
+        Connections {
+            target: plannerBuilderVm
+            function onResultsChanged() {
+                if (plannerBuilderVm.alternatives.length > 0 && appShell) {
+                    appShell.requestTutorialIfNeeded("planner_results")
+                }
+            }
+        }
+
         // Barra de ejecucion y estado de ScheduleSolveOutcome
         NexoraCard {
+            objectName: "tutorialBuilderGenerateBar"
             Layout.fillWidth: true
-            title: "Motor de optimización HiGHS MILP y Plan B adaptativo"
+            title: "Generador inteligente de horarios y alternativas"
             subtitle: plannerBuilderVm.hasResult
                       ? plannerBuilderVm.outcomeDetail + " (" + plannerBuilderVm.solveTimeText + ")"
                       : "Configura tus materias y preferencias a la izquierda y genera alternativas matemáticamente libres de cruces."
@@ -825,8 +891,8 @@ RowLayout {
 
                 NexoraButton {
                     text: plannerBuilderVm.hasPlanBConstraints
-                          ? "Recalcular Plan B (HiGHS)"
-                          : "Generar horarios óptimos (HiGHS)"
+                          ? "Recalcular Plan B"
+                          : "Generar horarios óptimos"
                     variant: "primary"
                     enabled: !plannerBuilderVm.busy && plannerBuilderVm.activePeriodId >= 0 && !plannerBuilderVm.isGenerationLocked
                     onClicked: plannerBuilderVm.generateSchedules()
@@ -976,6 +1042,7 @@ RowLayout {
 
         // Selector de alternativas Top-K
         Flow {
+            objectName: "tutorialBuilderAltSelector"
             Layout.fillWidth: true
             spacing: 8
             visible: plannerBuilderVm.alternatives.length > 0
@@ -1057,6 +1124,7 @@ RowLayout {
                     }
 
                     RowLayout {
+                        objectName: "tutorialBuilderSaveBar"
                         Layout.fillWidth: true
                         spacing: 8
                         Layout.topMargin: 4
@@ -1096,6 +1164,7 @@ RowLayout {
                 // Grupos de la alternativa con acciones Plan B adaptativo (Fijar / Sin cupo)
                 NexoraCard {
                     id: selectedGroupsCard
+                    objectName: "tutorialBuilderAltGroups"
                     Layout.fillWidth: true
                     title: "Grupos seleccionados · Acciones Plan B adaptativo"
                     subtitle: "Marca como 'Fijado' lo que ya matriculaste y 'Sin cupo' el grupo cerrado; luego pulsa 'Recalcular Plan B'."
@@ -1345,6 +1414,13 @@ RowLayout {
                     }
                 }
             }
+        }
+
+        // Espaciador que mantiene el panel derecho expandido de arriba a abajo antes de generar opciones
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: plannerBuilderVm.alternatives.length === 0
         }
     }
 }

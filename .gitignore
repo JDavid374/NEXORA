@@ -12,7 +12,11 @@ build/
 dist/
 desktop/build/
 desktop/dist/
+desktop/packaging/dist_payload/
+desktop/packaging/dist_installer/
+desktop/packaging/tesseract/
 *.spec
+!desktop/packaging/*.spec
 
 # Flutter / Dart / Android / iOS (Mobile)
 .dart_tool/
@@ -66,3 +70,4 @@ Desktop.ini
 # Archivos de análisis locales
 MEJORAS_PLANNER_CALENDARIO_CASOS.md
 docs/MEJORAS_PLANNER_CALENDARIO_CASOS.md
+Auditorias/

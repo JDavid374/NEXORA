@@ -78,11 +78,6 @@ class ManageCalendarEventsUseCase:
                 f"Operación denegada: no se puede {action} un evento vinculado a una sesión "
                 "de Tasks desde el calendario. Usa «Reorganizar plan» en el módulo Tasks."
             )
-        if uow.calendar_repo.is_external_sync_event(int(event_id)):
-            raise DomainValidationError(
-                f"Operación denegada: no se puede {action} un evento externo sincronizado "
-                "por enlace iCal (.ics, solo lectura)."
-            )
 
     def update_event(self, cmd: UpdateCalendarEventCommand) -> EventoCalendario:
         inicio_utc = _local_to_utc(cmd.inicio_local, cmd.timezone_name)
@@ -92,11 +87,14 @@ class ManageCalendarEventsUseCase:
             if existing is None:
                 raise PersistenceError(f"Evento de calendario #{cmd.event_id} no encontrado.")
             self._guard_task_linked_event(uow, int(cmd.event_id), "editar")
+            is_ext_sync = existing.tipo_evento == CalendarEventType.EXTERNO_SYNC
             updated = uow.calendar_repo.update_event(
                 EventoCalendario(
                     id=existing.id,
                     usuario_id=existing.usuario_id,
-                    tipo_evento=cmd.tipo_evento,
+                    tipo_evento=(
+                        CalendarEventType.EXTERNO_SYNC if is_ext_sync else cmd.tipo_evento
+                    ),
                     titulo=cmd.titulo,
                     descripcion=cmd.descripcion,
                     ubicacion_texto=cmd.ubicacion_texto,
@@ -111,6 +109,8 @@ class ManageCalendarEventsUseCase:
                     recurrence_instance_date=existing.recurrence_instance_date,
                     external_uid=existing.external_uid,
                     color_hex=cmd.color_hex or existing.color_hex,
+                    editado_localmente=True if is_ext_sync else existing.editado_localmente,
+                    eliminado_localmente=False,
                 )
             )
             uow.commit()
@@ -214,6 +214,7 @@ class ManageCalendarEventsUseCase:
 
             if parent.recurrencia_rrule:
                 uow.calendar_repo.add_exdate(int(cmd.event_id), cmd.original_date.isoformat())
+                is_ext_sync = parent.tipo_evento == CalendarEventType.EXTERNO_SYNC
                 child = uow.calendar_repo.create_event(
                     EventoCalendario(
                         id=None,
@@ -230,12 +231,14 @@ class ManageCalendarEventsUseCase:
                         recurrencia_padre_id=parent.id,
                         recurrence_instance_date=cmd.original_date,
                         color_hex=parent.color_hex,
+                        editado_localmente=is_ext_sync,
                     )
                 )
                 uow.commit()
                 self._publish("occurrence_rescheduled", child.id)
                 return child
 
+            is_ext_sync = parent.tipo_evento == CalendarEventType.EXTERNO_SYNC
             updated = uow.calendar_repo.update_event(
                 EventoCalendario(
                     id=parent.id,
@@ -255,6 +258,7 @@ class ManageCalendarEventsUseCase:
                     recurrence_instance_date=parent.recurrence_instance_date,
                     external_uid=parent.external_uid,
                     color_hex=parent.color_hex,
+                    editado_localmente=True if is_ext_sync else parent.editado_localmente,
                 )
             )
             uow.commit()

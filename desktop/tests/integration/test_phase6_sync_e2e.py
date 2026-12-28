@@ -8,7 +8,6 @@ import sqlite3
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 
-import pytest
 from alembic import command
 from PySide6.QtCore import QtMsgType, QUrl, qInstallMessageHandler
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
@@ -36,7 +35,7 @@ from nexora.domain.enums.domain_enums import (
     TaskCategory,
     TaskPriority,
 )
-from nexora.domain.exceptions.errors import DomainValidationError, SyncNetworkUncertainError
+from nexora.domain.exceptions.errors import SyncNetworkUncertainError
 from nexora.infrastructure.persistence.database.engine import build_alembic_config
 from nexora.presentation.viewmodels.calendar_vm import build_daily_load_settings_snapshot
 from tests.conftest import teardown_qml_session
@@ -245,22 +244,32 @@ def test_phase6_zero_oauth_e2e_subscriptions_availability_readonly_and_export(
             assert "Reunion laboral Outlook" in ext_titles
             assert "Cancelado remoto" not in ext_titles
 
-        # 4) Proteccion de solo lectura sobre eventos EXTERNO_SYNC
+        # 4) Edicion y eliminacion local protegida sobre eventos EXTERNO_SYNC
         google_event_id = next(
             ev.id for ev in ext_events if ev.titulo == "Cita medica recurrente" and ev.id is not None
         )
-        with pytest.raises(DomainValidationError, match="solo lectura"):
-            container.manage_calendar_events_uc.delete_event(google_event_id)
-        with pytest.raises(DomainValidationError, match="solo lectura"):
-            container.manage_calendar_events_uc.update_event(
-                UpdateCalendarEventCommand(
-                    event_id=google_event_id,
-                    tipo_evento=CalendarEventType.PERSONAL,
-                    titulo="Intento modificar",
-                    inicio_local=datetime(2026, 12, 21, 9, 0),
-                    fin_local=datetime(2026, 12, 21, 10, 0),
-                )
+        edited_ext = container.manage_calendar_events_uc.update_event(
+            UpdateCalendarEventCommand(
+                event_id=google_event_id,
+                tipo_evento=CalendarEventType.EXTERNO_SYNC,
+                titulo="Cita medica (editada en NEXORA)",
+                inicio_local=datetime(2026, 12, 21, 9, 0),
+                fin_local=datetime(2026, 12, 21, 11, 0),
+                recurrencia_rrule="FREQ=WEEKLY;COUNT=3",
             )
+        )
+        assert edited_ext.tipo_evento == CalendarEventType.EXTERNO_SYNC
+        assert edited_ext.editado_localmente is True
+        assert edited_ext.titulo == "Cita medica (editada en NEXORA)"
+
+        extra_event_id = next(
+            ev.id for ev in ext_events if ev.titulo == "Turno temporal" and ev.id is not None
+        )
+        assert container.manage_calendar_events_uc.delete_event(extra_event_id) is True
+        with container.create_uow() as uow:
+            visible_titles = {ev.titulo for ev in uow.calendar_repo.list_external_sync_events()}
+            assert "Turno temporal" not in visible_titles
+            assert "Cita medica (editada en NEXORA)" in visible_titles
 
         # 5) AvailabilityEngine integra EXTERNO_SYNC y bloquea 09:00-11:00 y 14:00-16:00 del 2026-12-21
         avail = container.query_calendar_uc.query_range(
@@ -332,7 +341,9 @@ def test_phase6_zero_oauth_e2e_subscriptions_availability_readonly_and_export(
 
         with container.create_uow() as uow:
             titles_after = {ev.titulo for ev in uow.calendar_repo.list_external_sync_events()}
-            assert "Cita medica actualizada" in titles_after
+            # La edicion local se conserva frente a la re-sincronizacion remota
+            assert "Cita medica (editada en NEXORA)" in titles_after
+            assert "Cita medica actualizada" not in titles_after
             assert "Turno temporal" not in titles_after
             assert "Reunion laboral Outlook" in titles_after
             assert uow.tasks_repo.get_activity(created_act.id) is not None

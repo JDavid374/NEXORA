@@ -1833,9 +1833,9 @@ class PlannerBuilderViewModel(BaseViewModel):
         cancel_ref = self._cancel_event
         self._set_busy(True)
         msg = (
-            "Recalculando Plan B sobre grupos fijados (HiGHS MILP)..."
+            "Buscando alternativas sobre los grupos fijados..."
             if self.hasPlanBConstraints
-            else f"Optimizando {len(prefs.asignaturas_codigos)} asignaturas con HiGHS MILP..."
+            else f"Buscando el mejor horario para {len(prefs.asignaturas_codigos)} asignaturas..."
         )
         self._shell_vm.showLoading(msg, -1)
 
@@ -1877,7 +1877,7 @@ class PlannerBuilderViewModel(BaseViewModel):
             self._shell_vm.hideLoading()
             self._cancel_event = None
             self._set_error(err)
-            self._notifier.notify("Error del optimizador HiGHS", err, NotificationLevel.ERROR)
+            self._notifier.notify("No se pudo generar el horario", err, NotificationLevel.ERROR)
 
         self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
 

@@ -347,6 +347,31 @@ class IntelligenceConfig(_StrictSection):
         return clean
 
 
+class TutorialsConfig(_StrictSection):
+    """Estado de tutoriales y sub-tutoriales interactivos (false = pendiente, true = completado)."""
+
+    dashboard: bool = False
+    planner: bool = False
+    planner_historical: bool = False
+    planner_builder: bool = False
+    planner_results: bool = False
+    tasks: bool = False
+    tasks_plan: bool = False
+    sync: bool = False
+    intelligence: bool = False
+    settings: bool = False
+    assisgo: bool = False
+
+
+class UpdatesConfig(_StrictSection):
+    """Preferencias de actualizacion desde GitHub Releases (desktop-v*)."""
+
+    auto_check_enabled: bool = True
+    check_interval_days: int = Field(default=7, ge=1, le=90)
+    last_check_utc: str | None = None
+    skipped_version: str | None = None
+
+
 class NexoraConfig(_StrictSection):
     """Modelo raiz de `nexora_config.json`."""
 
@@ -360,3 +385,5 @@ class NexoraConfig(_StrictSection):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     sync: SyncConfig = Field(default_factory=SyncConfig)
     intelligence: IntelligenceConfig = Field(default_factory=IntelligenceConfig)
+    tutorials: TutorialsConfig = Field(default_factory=TutorialsConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
