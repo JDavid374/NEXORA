@@ -6,14 +6,22 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.3.2%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.3.2" /></a>
+  <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-v1.4.0%20(Windows%20%C2%B7%20PySide6)-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Desktop v1.4.0" /></a>
   <a href="mobile/"><img src="https://img.shields.io/badge/Mobile-Planificado%20(Flutter%20%C2%B7%20Android)-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Mobile Flutter" /></a>
-  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20(38%20tablas)-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
+  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20(Migraci%C3%B3n%200017)-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
 </p>
 
 <p align="center">
-  Plataforma <strong>offline-first</strong> para la organización integral del tiempo académico y personal: importación de horarios PDF de Academusoft, generación de horarios sin cruces, calendario con soporte ICS/RRULE, gestión de tareas SIGA con planes por jornadas, analítica de productividad, simulador <em>What-If</em>, suscripciones de calendario HTTPS iCal (<code>.ics</code>) sin OAuth, asistente conversacional <strong>NEXORA AssisGo</strong> e intercambio portable por respaldo <code>.zip</code> entre escritorio y móvil.
+  Plataforma <strong>offline-first</strong> para la organización integral del tiempo académico y personal: importación de horarios PDF de Academusoft, generación de horarios sin cruces, calendario con soporte ICS/RRULE y edición/borrado local protegido frente a sincronizaciones, gestión de tareas SIGA con planes por jornadas, analítica de productividad, simulador <em>What-If</em>, suscripciones de calendario HTTPS iCal (<code>.ics</code>) sin OAuth, asistente conversacional <strong>NEXORA AssisGo</strong>, tutoriales interactivos, instalador/desinstalador propio de Windows con auto-actualización verificada e intercambio portable por respaldo <code>.zip</code> entre escritorio y móvil.
 </p>
+
+---
+
+## Vista previa (NEXORA Desktop v1.4.0)
+
+| Modo oscuro | Modo claro |
+|---|---|
+| ![Dashboard Modo Oscuro](docs/nexora-desktop-dashboard-dark.png) | ![Dashboard Modo Claro](docs/nexora-desktop-dashboard-light.png) |
 
 ---
 
@@ -21,21 +29,22 @@
 
 | Carpeta | Plataforma / Propósito | Estado actual | Tags de Release |
 |---|---|---|---|
-| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.3.2** (Fases 0–7 cerradas y auditadas; listo para Fase 8) | `desktop-vX.Y.Z` |
-| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras Fase 8 de Desktop) | `mobile-vX.Y.Z` |
+| [`desktop/`](desktop/) | **NEXORA Desktop** — Windows 10/11 x64 (`Python 3.15.2` + `PySide6 / QML` + `HiGHS MILP`) | **v1.4.0** (Fases 0–8 completadas, con instalador propio `NEXORA-Setup.exe`) | `desktop-vX.Y.Z` |
+| [`mobile/`](mobile/) | **NEXORA Mobile** — Android / futuro iOS (`Flutter / Dart`, IA Cloud BYOK + Offline, ML Kit OCR, APK directo) | Planificado (inicia tras v1.4.0 de Desktop) | `mobile-vX.Y.Z` |
 | [`shared/`](shared/) | Activos maestros de marca (`branding/`) y contrato de interoperabilidad SQLite + `.zip` (`contracts/`) | Activo | Compartido |
-| [`docs/`](docs/) | Auditorías, presentación ejecutiva, registros de regularización y licencias de terceros | Activo | — |
+| [`docs/`](docs/) | Capturas, auditorías, presentación ejecutiva, registros de regularización y licencias de terceros | Activo | — |
 
 ---
 
-## Módulos de NEXORA Desktop (`v1.3.2` · Fases 0–7)
+## Módulos de NEXORA Desktop (`v1.4.0` · Fases 0–8)
 
 - **Dashboard:** Resumen real de carga semanal, agenda del día, próximas entregas, actividades por estado, recomendación destacada de Intelligence y estado de suscripciones Sync.
-- **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, excepciones y bloques externos `EXTERNO_SYNC` de solo lectura.
-- **Tasks (SIGA):** Actividades con adjuntos gestionados, extracción offline de documentos, planes de desarrollo versionados por etapas/jornadas (con marcado masivo de instrucciones por jornada), reorganización en 12 pasos sin pérdida de progreso ni historial y exportación PDF.
+- **Planner & Calendario:** Ingesta de ofertas PDF de Academusoft e importación de horarios PDF, motor de coincidencias históricas, generador óptimo sin cruces (`HiGHS MILP`), editor manual versionado, exportación PDF corporativa y calendario unificado con soporte `.ics` / `RRULE`, selectores visuales de fecha y hora, excepciones y **edición/eliminación local de eventos propios y externos** (con protección automática para que futuras sincronizaciones no sobrescriban tus cambios).
+- **Tasks (SIGA):** Actividades editables (con fecha/hora sincronizada al calendario) y adjuntos gestionados, extracción offline de documentos, planes de desarrollo versionados por etapas/jornadas (con marcado masivo bidireccional por jornada), reorganización en 12 pasos sin pérdida de progreso ni historial y exportación PDF.
 - **Intelligence (Fase 5):** 8 reglas de recomendaciones proactivas 100 % offline, analítica semanal de productividad, simulador *What-If* en memoria (0 mutaciones hasta aprobación) e IA desacoplada en 3 modos exclusivos en Desktop (**Desactivada**, **IA Local `llama.cpp` + `Qwen 2.5 GGUF`** —más limitada en razonamiento y velocidad al ejecutarse en CPU— o **IA en la Nube BYOK** con Gemini/Groq gratuitos destacados, OpenAI, OpenRouter y Custom).
-- **Sync y Segundo Plano (Fase 6 · sin OAuth):** Suscripciones remotas `.ics`/`webcal://` HTTPS con privacidad Zero-Leak en `keyring`, protección anti-SSRF/DNS pinning, caché `ETag`/`304`, exportación RFC 5545 (`Mi Calendario - NEXORA.ics`), bandeja del sistema y recordatorios locales offline.
-- **NEXORA AssisGo (Fase 7):** Asistente conversacional transversal (drawer `Tab`/`Ctrl+J` y vista completa) con streaming SSE, Markdown nativo, 12 herramientas de lectura local (cero peticiones HTTP ocultas) y 11 de escritura con tarjetas **Antes/Después**, reclamación atómica, idempotencia de extremo a extremo, protección *anti-stale*, recibos transaccionales de auditoría y ciclo de vida QML determinista.
+- **Sync y Segundo Plano (Fase 6 · sin OAuth):** Suscripciones remotas `.ics`/`webcal://` HTTPS con privacidad Zero-Leak en `keyring`, protección anti-SSRF/DNS pinning, caché `ETag`/`304`, exportación RFC 5545 (`Mi Calendario - NEXORA.ics`), bandeja del sistema con cierre limpio y notificaciones nativas de Windows identificadas como **NEXORA**.
+- **NEXORA AssisGo (Fase 7):** Asistente conversacional transversal (drawer `Tab`/`Ctrl+J` y vista completa) con streaming SSE, Markdown nativo, menú contextual con clic derecho (*Copiar*, *Editar y reenviar*, *Reenviar*), títulos generados automáticamente, exportación/importación (`.html` y `.nexora-chat`), timestamps en zona horaria local, 12 herramientas de lectura local y 11 de escritura con tarjetas **Antes/Después**, reclamación atómica, idempotencia de extremo a extremo, protección *anti-stale* y recibos de auditoría.
+- **Distribución, OCR portable y Tutoriales (Fase 8):** Instalador, actualizador y desinstalador gráficos propios (`NEXORA-Setup.exe` / `NEXORA-Updater.exe`) con diseño diagonal, preservación selectiva de datos al desinstalar, auto-actualización verificada por **SHA-256** filtrando tags `desktop-v*`, **Tesseract OCR portable** incluido de fábrica y sistema de **tutoriales interactivos** por módulo con lenguaje 100 % natural.
 
 ---
 

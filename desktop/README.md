@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/JDavid374/NEXORA"><img src="https://img.shields.io/badge/GitHub-JDavid374%2FNEXORA-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
-  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.3.2%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.3.2" /></a>
+  <a href="src/nexora"><img src="https://img.shields.io/badge/Versión-v1.4.0%20(src%2Fnexora)-2563EB?style=for-the-badge&logo=python&logoColor=white" alt="Version v1.4.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.15.2-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.15.2" /></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img src="https://img.shields.io/badge/UI-PySide6%20%2F%20QML%206.12.1-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 6.12.1" /></a>
   <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/DB-SQLite%20WAL%20%2B%20SQLAlchemy%202.1-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
@@ -14,8 +14,16 @@
 </p>
 
 <p align="center">
-  Aplicación de escritorio <strong>offline-first</strong> de NEXORA (<code>v1.3.2</code> · Fases 0–7 cerradas y auditadas, lista para Fase 8). Para la visión general del monorepo y el plan del port móvil, consulta el <a href="../README.md">README raíz</a>, <a href="../PLAN_IMPLEMENTACION_NEXORA.md">PLAN_IMPLEMENTACION_NEXORA.md</a> y <a href="../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md">BACKUP_AND_SCHEMA_CONTRACT.md</a>.
+  Aplicación de escritorio <strong>offline-first</strong> de NEXORA (<code>v1.4.0</code> · Fases 0–8 completadas, con instalador/desinstalador propio <code>NEXORA-Setup.exe</code>, auto-actualización verificada por SHA-256 y Tesseract OCR portable). Para la visión general del monorepo y el plan del port móvil, consulta el <a href="../README.md">README raíz</a>, <a href="../PLAN_IMPLEMENTACION_NEXORA.md">PLAN_IMPLEMENTACION_NEXORA.md</a> y <a href="../shared/contracts/BACKUP_AND_SCHEMA_CONTRACT.md">BACKUP_AND_SCHEMA_CONTRACT.md</a>.
 </p>
+
+---
+
+## Vista previa
+
+| Modo oscuro | Modo claro |
+|---|---|
+| ![Dashboard Modo Oscuro](../docs/nexora-desktop-dashboard-dark.png) | ![Dashboard Modo Claro](../docs/nexora-desktop-dashboard-light.png) |
 
 ---
 
@@ -25,11 +33,12 @@
 |---|---|
 | **Lenguaje y Runtime** | Python `3.15.2` (CPython 64-bit, GIL habilitado) |
 | **Interfaz Gráfica** | `PySide6 6.12.1` (`Qt Quick` / `QML`) |
-| **Persistencia y Migraciones** | `SQLite 3` (modo WAL + `foreign_keys=ON`), `SQLAlchemy 2.1.10`, `Alembic 1.20.1` (`0001`–`0016`), `Pydantic 2.14.4` |
+| **Persistencia y Migraciones** | `SQLite 3` (modo WAL + `foreign_keys=ON`), `SQLAlchemy 2.1.10`, `Alembic 1.20.1` (`0001`–`0017`), `Pydantic 2.14.4` |
 | **Optimización (Horarios)** | `highspy 1.16.1` (solver MILP HiGHS) |
-| **PDF, OCR y Exportación** | `pdfplumber 0.11.11`, `pypdfium2 5.15.2`, `Pillow 13.0.0`, `ReportLab 5.1.3`, `RapidFuzz 3.14.7` |
-| **Calendario, Sync y Recurrencias** | `icalendar 7.3.2`, `python-dateutil 4.0.0`, `tzdata 2026.6`, `httpx 0.29.0` (suscripciones HTTPS/`.ics` con `ETag`/`304`, protección anti-SSRF/DNS-rebinding y exportación RFC 5545; **sin OAuth**) |
+| **PDF, OCR y Exportación** | `pdfplumber 0.11.11`, `pypdfium2 5.15.2`, `Pillow 13.0.0`, `ReportLab 5.1.3`, `RapidFuzz 3.14.7`, Tesseract OCR portable (Apache 2.0) |
+| **Calendario, Sync y Recurrencias** | `icalendar 7.3.2`, `python-dateutil 4.0.0`, `tzdata 2026.6`, `httpx 0.29.0` (suscripciones HTTPS/`.ics` con `ETag`/`304`, protección anti-SSRF/DNS-rebinding, edición/borrado local protegido frente a sync y exportación RFC 5545; **sin OAuth**) |
 | **Intelligence, IA Opcional y Seguridad** | `httpx 0.29.0`, `keyring 25.7.0` (Windows Credential Manager / DPAPI), sidecar local opcional `llama.cpp` (`Qwen 2.5 GGUF`) y adaptador OpenAI-compatible (Google Gemini, OpenAI, Groq, OpenRouter, Custom) |
+| **Empaquetado y Auto-actualización** | `PyInstaller` (bundle unificado con poda Qt6 + `NEXORA-Setup.exe`), `Inno Setup 6` (payload silencioso), verificador `SHA-256` sobre GitHub Releases (`desktop-v*`) |
 | **Calidad, Tipado y Pruebas** | `pytest 9.2.0`, `pytest-qt 4.5.0`, `pytest-cov 7.1.0`, `respx 0.23.1`, `ruff 0.17.6`, `mypy 2.4.1` |
 
 ---
@@ -38,8 +47,8 @@
 
 - `domain/` — Entidades, enumeraciones y reglas puras de negocio (ciclo de vida, expansión RRULE, disponibilidad, carga diaria en 6 niveles, motor de recomendaciones de 8 reglas y validación anti-SSRF/idempotencia de Sync).
 - `application/` — Casos de uso, DTOs, puertos y registro aislado de herramientas de AssisGo (`AssisGoToolRegistry`).
-- `infrastructure/` — Persistencia SQLite/SQLAlchemy, migraciones Alembic (`0001`–`0016`), respaldo integral `.zip` verificable, importación/exportación ICS RFC 5545, cliente HTTP anti-SSRF, PDF/OCR, `keyring` Zero-Leak, recordatorios locales offline, sidecar local `llama.cpp` y adaptador HTTP OpenAI-compatible.
-- `presentation/` — ViewModels (`PySide6`), vistas `QML`, bandeja del sistema (`SystemTrayController`), temas reactivos y recursos gráficos/tipográficos.
+- `infrastructure/` — Persistencia SQLite/SQLAlchemy, migraciones Alembic (`0001`–`0017`), respaldo integral `.zip` verificable, importación/exportación ICS RFC 5545, cliente HTTP anti-SSRF, PDF/OCR portable, `keyring` Zero-Leak, auto-actualizador GitHub Releases (`desktop-v*`), recordatorios locales offline, sidecar local `llama.cpp` y adaptador HTTP OpenAI-compatible.
+- `presentation/` y `updater/` — ViewModels (`PySide6`), vistas `QML`, sistema de tutoriales interactivos, bandeja del sistema (`SystemTrayController`), temas reactivos y lanzador gráfico compartido de instalación/actualización/desinstalación (`NexoraInstallerWindow.qml`).
 
 ---
 
