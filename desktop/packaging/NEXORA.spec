@@ -9,6 +9,7 @@ Garantiza:
   `cryptography` + `abi3t-compat/python3t.dll` (Python 3.15+) y licencias.
 """
 
+import os
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
@@ -17,6 +18,7 @@ PACKAGING_DIR = Path(SPECPATH).resolve()
 if str(PACKAGING_DIR) not in sys.path:
     sys.path.insert(0, str(PACKAGING_DIR))
 from qt_prune import prune_qt_toc  # noqa: E402
+from version_info import build_vs_version_info  # noqa: E402
 
 block_cipher = None
 
@@ -35,9 +37,31 @@ licenses_file = PACKAGING_DIR / "THIRD_PARTY_LICENSES.txt"
 if licenses_file.is_file():
     datas.append((str(licenses_file), "."))
 
-# Tesseract OCR portable (Apache 2.0) si fue preparado por build_windows.ps1
+# Tesseract OCR portable (Apache 2.0) — OBLIGATORIO en empaquetado de produccion (fail-closed)
 tesseract_dir = PACKAGING_DIR / "tesseract"
-if tesseract_dir.is_dir():
+allow_missing_tess = os.environ.get("NEXORA_ALLOW_MISSING_TESSERACT") == "1"
+tess_exe = tesseract_dir / "tesseract.exe"
+tess_spa = tesseract_dir / "tessdata" / "spa.traineddata"
+tess_eng = tesseract_dir / "tessdata" / "eng.traineddata"
+tess_dlls = list(tesseract_dir.glob("*.dll")) if tesseract_dir.is_dir() else []
+
+if not allow_missing_tess:
+    missing_ocr: list[str] = []
+    if not tess_exe.is_file():
+        missing_ocr.append("tesseract/tesseract.exe")
+    if not tess_dlls:
+        missing_ocr.append("tesseract/*.dll")
+    if not tess_spa.is_file():
+        missing_ocr.append("tesseract/tessdata/spa.traineddata")
+    if not tess_eng.is_file():
+        missing_ocr.append("tesseract/tessdata/eng.traineddata")
+    if missing_ocr:
+        raise FileNotFoundError(
+            "Compilacion abortada (OCR incompleto): faltan artefactos obligatorios de "
+            f"Tesseract portable en {tesseract_dir}: {', '.join(missing_ocr)}"
+        )
+
+if tesseract_dir.is_dir() and tess_exe.is_file():
     datas.append((str(tesseract_dir), "tesseract"))
 
 # Activos por tema del updater/desinstalador (light/ y dark/)
@@ -197,6 +221,11 @@ exe_app = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(NEXORA_DIR / "resources" / "branding" / "nexora.ico"),
+    version=build_vs_version_info(
+        internal_name="NEXORA",
+        original_filename="NEXORA.exe",
+        file_description="NEXORA — Everything in sync.",
+    ),
 )
 
 exe_upd = EXE(
@@ -216,6 +245,11 @@ exe_upd = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(NEXORA_DIR / "resources" / "branding" / "nexora.ico"),
+    version=build_vs_version_info(
+        internal_name="NEXORA-Updater",
+        original_filename="NEXORA-Updater.exe",
+        file_description="NEXORA — Actualizador y Desinstalador",
+    ),
 )
 
 # Un solo COLLECT compartido -> dist/NEXORA/ con NEXORA.exe + NEXORA-Updater.exe + un unico _internal/

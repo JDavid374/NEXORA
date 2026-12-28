@@ -258,6 +258,7 @@ class AppContainer:
 
         logger.info("Iniciando cierre ordenado de NEXORA...")
         self.sync_vm.stop_background_tasks()
+        self.settings_vm.stop_background_tasks()
         self.reminder_scheduler.stop()
         self.local_sidecar.stop()
         self.qt_event_bridge.close()

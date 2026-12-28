@@ -326,18 +326,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             app.processEvents()
             time.sleep(0.015)
 
-        # Comprobacion obligatoria al arrancar (independiente de la comprobacion periodica en ejecucion)
+        # A) Comprobacion OBLIGATORIA al iniciar (en cada arranque no-efimero, independiente de
+        #    `auto_check_enabled`, `last_check_utc` y `check_interval_days`, con timeout corto 2.5s
+        #    para no bloquear jamas el arranque offline).
         startup_update_res = None
-        if not cli_args.dev_ephemeral and container.config.updates.auto_check_enabled:
+        if not cli_args.dev_ephemeral:
             from nexora.infrastructure.updates.github_updater import GitHubReleasesUpdater
 
             _pump_splash(app, splash_obj, "Comprobando actualizaciones...", 96)
-            startup_updater = GitHubReleasesUpdater(timeout_seconds=2.5)
-            startup_update_res = startup_updater.check_for_updates(
-                current_version=__version__,
-                skipped_version=container.config.updates.skipped_version,
-                timeout_seconds=2.5,
-            )
+            try:
+                startup_updater = GitHubReleasesUpdater(timeout_seconds=2.5)
+                startup_update_res = startup_updater.check_for_updates(
+                    current_version=__version__,
+                    skipped_version=container.config.updates.skipped_version,
+                    timeout_seconds=2.5,
+                )
+            except Exception:
+                logger.warning("Comprobacion de actualizaciones al inicio omitida por error de red.", exc_info=True)
 
         if splash_obj is not None:
             if isinstance(splash_obj, QObject) and shiboken6.isValid(splash_obj):

@@ -14,6 +14,7 @@ PACKAGING_DIR = Path(SPECPATH).resolve()
 if str(PACKAGING_DIR) not in sys.path:
     sys.path.insert(0, str(PACKAGING_DIR))
 from qt_prune import prune_qt_toc  # noqa: E402
+from version_info import build_vs_version_info  # noqa: E402
 
 block_cipher = None
 
@@ -113,4 +114,9 @@ exe = EXE(
     upx=False,
     console=False,
     icon=str(NEXORA_DIR / "resources" / "branding" / "nexora.ico"),
+    version=build_vs_version_info(
+        internal_name="NEXORA-Setup",
+        original_filename="NEXORA-Setup.exe",
+        file_description="NEXORA — Instalador para Windows",
+    ),
 )

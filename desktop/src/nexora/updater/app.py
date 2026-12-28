@@ -461,24 +461,39 @@ class InstallerBridge(QObject):
                 remove_logs=True,
             )
 
-            # Ejecutar el desinstalador nativo de Inno Setup (unins000.exe) ahora mismo y esperar
-            # a que elimine NEXORA.exe, accesos directos y entradas de Windows antes del 100%.
-            if self._install_dir is not None:
-                inno_unins = self._install_dir / "unins000.exe"
-                if inno_unins.is_file():
-                    self._emit_progress(70, "Desinstalando archivos y accesos directos de NEXORA...")
-                    rc = self._run_payload_with_progress(
-                        [str(inno_unins), "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"],
-                        start_pct=70,
-                        end_pct=95,
-                        label="Desinstalando archivos y accesos directos de NEXORA...",
+            # Ejecutar el desinstalador nativo de Inno Setup (unins000.exe) y verificar resultado real.
+            # Si se espera una instalacion (`install_dir` explicito o binario empaquetado), la ausencia
+            # de `unins000.exe` es un error fatal y JAMAS debe reportarse como desinstalacion exitosa.
+            target_install_dir = self._install_dir or (
+                Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+            )
+            if target_install_dir is not None:
+                inno_unins = target_install_dir / "unins000.exe"
+                if not inno_unins.is_file():
+                    raise FileNotFoundError(
+                        f"No se encontró el desinstalador nativo ({inno_unins}). "
+                        "No se pudo completar la desinstalación del programa."
                     )
-                    if rc != 0:
-                        raise RuntimeError(
-                            f"El desinstalador del sistema finalizó con código {rc}."
-                        )
-                    # Programar limpieza final de la carpeta (para borrar NEXORA-Updater.exe y DLLs en uso al cerrar)
-                    self._pending_cleanup_dir = self._install_dir
+                self._emit_progress(70, "Desinstalando archivos y accesos directos de NEXORA...")
+                rc = self._run_payload_with_progress(
+                    [str(inno_unins), "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"],
+                    start_pct=70,
+                    end_pct=95,
+                    label="Desinstalando archivos y accesos directos de NEXORA...",
+                )
+                if rc != 0:
+                    raise RuntimeError(
+                        f"El desinstalador del sistema finalizó con código {rc}."
+                    )
+                # Verificacion posterior: NEXORA.exe no debe permanecer tras unins000.exe
+                remaining_exe = target_install_dir / "NEXORA.exe"
+                if remaining_exe.exists():
+                    raise RuntimeError(
+                        f"La desinstalación no pudo eliminar {remaining_exe}. "
+                        "Cierra cualquier instancia en uso e inténtalo nuevamente."
+                    )
+                # Programar limpieza final de la carpeta (para borrar NEXORA-Updater.exe y DLLs en uso al cerrar)
+                self._pending_cleanup_dir = target_install_dir
 
             self._emit_progress(100, "NEXORA se ha desinstalado correctamente.", busy=False, done=True)
         except Exception as exc:
@@ -504,8 +519,12 @@ class InstallerBridge(QObject):
             bat_path = tmp_dir / f"nexora_cleanup_{os.getpid()}.cmd"
             bat_content = (
                 "@echo off\r\n"
-                "ping 127.0.0.1 -n 3 >nul\r\n"
-                f'rmdir /S /Q "{target_dir}" >nul 2>&1\r\n'
+                "for /L %%i in (1,1,5) do (\r\n"
+                f'  if exist "{target_dir}" (\r\n'
+                "    ping 127.0.0.1 -n 2 >nul\r\n"
+                f'    rmdir /S /Q "{target_dir}" >nul 2>&1\r\n'
+                "  )\r\n"
+                ")\r\n"
                 'del "%~f0" >nul 2>&1\r\n'
             )
             bat_path.write_text(bat_content, encoding="utf-8")

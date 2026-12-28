@@ -98,39 +98,62 @@ def inspect_uninstall_inventory(paths: AppPaths | None = None) -> UninstallInven
     )
 
 
+def _remove_path_and_verify(target: Path, failed: list[str]) -> bool:
+    """Elimina un archivo o directorio y verifica explicitamente que ya no exista en disco."""
+    if not target.exists():
+        return False
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except OSError:
+        pass
+    if target.exists():
+        failed.append(str(target))
+        return False
+    return True
+
+
 def remove_selected_uninstall_items(
     inventory: UninstallInventory,
     *,
-    remove_ai_models: bool = True,
+    remove_ai_models: bool = False,
     remove_user_data: bool = False,
     remove_config: bool = False,
     remove_logs: bool = True,
 ) -> list[str]:
-    """Elimina unicamente las categorias elegidas por el usuario; nunca toca lo conservado."""
-    removed: list[str] = []
+    """Elimina unicamente las categorias elegidas por el usuario y verifica su eliminacion real.
 
-    if remove_ai_models and inventory.ai_models_dir.exists():
-        shutil.rmtree(inventory.ai_models_dir, ignore_errors=True)
+    - La conservacion de datos es el comportamiento predeterminado (todos los flags de datos en False).
+    - Nunca elimina credenciales del keyring del sistema.
+    - Lanza RuntimeError si algun archivo o carpeta seleccionada no pudo eliminarse realmente.
+    """
+    removed: list[str] = []
+    failed: list[str] = []
+
+    if remove_ai_models and _remove_path_and_verify(inventory.ai_models_dir, failed):
         removed.append("ai_models")
 
     if remove_user_data:
-        if inventory.data_dir.exists():
-            shutil.rmtree(inventory.data_dir, ignore_errors=True)
+        if _remove_path_and_verify(inventory.data_dir, failed):
             removed.append("data")
-        if inventory.attachments_dir.exists():
-            shutil.rmtree(inventory.attachments_dir, ignore_errors=True)
+        if _remove_path_and_verify(inventory.attachments_dir, failed):
             removed.append("attachments")
         backups_dir = inventory.data_dir.parent / "backups"
-        if backups_dir.exists():
-            shutil.rmtree(backups_dir, ignore_errors=True)
+        if _remove_path_and_verify(backups_dir, failed):
             removed.append("backups")
 
-    if remove_config and inventory.config_file.exists():
-        inventory.config_file.unlink(missing_ok=True)
+    if remove_config and _remove_path_and_verify(inventory.config_file, failed):
         removed.append("config")
 
-    if remove_logs and inventory.logs_dir.exists():
-        shutil.rmtree(inventory.logs_dir, ignore_errors=True)
+    if remove_logs and _remove_path_and_verify(inventory.logs_dir, failed):
         removed.append("logs")
+
+    if failed:
+        raise RuntimeError(
+            "No se pudieron eliminar completamente algunos elementos seleccionados: "
+            + ", ".join(failed)
+        )
 
     return removed

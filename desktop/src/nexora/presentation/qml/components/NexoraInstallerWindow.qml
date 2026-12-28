@@ -43,7 +43,7 @@ Window {
     property bool createDesktopIcon: true
     property bool createStartMenuIcon: true
     property bool enableAutostart: false
-    property bool removeAiModels: true
+    property bool removeAiModels: false
     property bool removeUserData: false
     property bool removeConfig: false
 
@@ -147,13 +147,27 @@ Window {
                 mipmap: true
             }
 
-            // Respaldo limpio si aun no existen capturas en ui_assets
+            // Respaldo visual equilibrado con el logotipo de NEXORA cuando no hay capturas disponibles
             ColumnLayout {
+                objectName: "installerLogoFallback"
                 anchors.centerIn: parent
+                width: Math.min(parent.width - 64, 280)
                 visible: !win.currentSlide || win.currentSlide.imageUrl.length === 0
-                spacing: 6
+                spacing: 10
 
+                Image {
+                    objectName: "installerFallbackLogoImage"
+                    visible: installerBridge.logoUrl.length > 0
+                    source: installerBridge.logoUrl
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 168
+                    Layout.preferredHeight: 68
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
                 Text {
+                    visible: installerBridge.logoUrl.length === 0
                     text: "NEXORA"
                     font.family: "Space Grotesk"
                     font.pixelSize: 26

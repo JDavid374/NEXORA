@@ -4,7 +4,7 @@
 ; Registra los 3 puntos de entrada del desinstalador propio (Settings, Win+S y Panel de Control/Aplicaciones).
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.2"
+  #define MyAppVersion "1.4.3"
 #endif
 
 #define MyAppName "NEXORA"
@@ -18,6 +18,9 @@ AppId={{8F9B3B41-64E2-4C19-9A55-NEX0RA140000}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductName={#MyAppName}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}

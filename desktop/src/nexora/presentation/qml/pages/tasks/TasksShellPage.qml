@@ -360,7 +360,7 @@ Item {
 
                 NexoraBadge {
                     Layout.alignment: Qt.AlignBottom
-                    text: "v1.4.1"
+                    text: "v" + appShell.appVersion
                     tone: Theme.tasksAccent
                 }
             }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from nexora import __version__
 from nexora.application.services.event_bus import DomainEvent, EventBus
@@ -65,6 +66,19 @@ class SettingsViewModel(BaseViewModel):
         self._update_download_progress = 0
         self._latest_release: ReleaseInfo | None = None
         self._update_available = False
+
+        # B) Temporizador de comprobacion PERIODICA durante la ejecucion (respeta auto_check_enabled,
+        #    last_check_utc y check_interval_days sin interferir con la comprobacion obligatoria de inicio).
+        self._periodic_update_timer = QTimer(self)
+        self._periodic_update_timer.setInterval(3_600_000)  # Evalua cada 60 min si toca revision periodica
+        self._periodic_update_timer.timeout.connect(self.runPeriodicUpdateCheckIfDue)
+        self._periodic_update_timer.start()
+
+    def stop_background_tasks(self) -> None:
+        """Detiene el temporizador periodico de actualizaciones antes del cierre del contenedor."""
+        self._periodic_update_timer.stop()
+        with contextlib.suppress(RuntimeError, TypeError):
+            self._periodic_update_timer.timeout.disconnect(self.runPeriodicUpdateCheckIfDue)
 
     def _emit_daily_load_updated(self) -> None:
         self.settingsChanged.emit()
@@ -499,15 +513,53 @@ class SettingsViewModel(BaseViewModel):
         self.settingsChanged.emit()
 
     def apply_startup_update_result(self, result: UpdateCheckResult) -> None:
-        """Registra el resultado de la comprobacion silenciosa realizada en el Splash."""
-        if result.checked:
-            self._config.updates.last_check_utc = datetime.now(UTC).isoformat()
-            self._config_manager.save(self._config)
+        """Aplica el resultado de la comprobacion obligatoria de inicio sin alterar `last_check_utc` periodico."""
+        if not result.checked or self._checking_updates or self._downloading_update:
+            return
         self._latest_release = result.latest_release
         self._update_available = bool(result.update_available and result.latest_release is not None)
         self.updatesStateChanged.emit()
         if self._update_available:
             self.updateDialogRequested.emit()
+
+    @Slot(result=bool)
+    def runPeriodicUpdateCheckIfDue(self, now_utc: datetime | None = None) -> bool:
+        """Ejecuta la comprobacion PERIODICA si esta habilitada, vencida y no hay otra consulta activa."""
+        if self._checking_updates or self._downloading_update:
+            return False
+        if not self._updater.should_check_automatically(self._config.updates, now_utc=now_utc):
+            return False
+
+        self._checking_updates = True
+        self.updatesStateChanged.emit()
+
+        def _work() -> UpdateCheckResult:
+            return self._updater.check_for_updates(
+                current_version=__version__,
+                skipped_version=self._config.updates.skipped_version,
+                ignore_skipped=False,
+                timeout_seconds=4.0,
+            )
+
+        def _on_ok(res: UpdateCheckResult) -> None:
+            self._checking_updates = False
+            if res.checked:
+                self._config.updates.last_check_utc = datetime.now(UTC).isoformat()
+                self._config_manager.save(self._config)
+                self._latest_release = res.latest_release
+                self._update_available = bool(
+                    res.update_available and res.latest_release is not None
+                )
+            self.updatesStateChanged.emit()
+            if self._update_available and res.latest_release is not None:
+                self.updateDialogRequested.emit()
+
+        def _on_err(_err: str) -> None:
+            self._checking_updates = False
+            self.updatesStateChanged.emit()
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+        return True
 
     @Slot()
     def checkForUpdatesNow(self) -> None:
