@@ -916,10 +916,10 @@ def test_updater_app_install_update_execution_branches_and_slots(
     assert bridge_inst.progress == 100
     assert any("/TASKS=desktopicon,!startmenuicon,autostart" in arg for arg in captured_cmds[0])
 
-    # 2) Actualizacion con SHA-256 valido + cierre de NEXORA + relanzamiento automatico
+    # 2) Actualizacion con SHA-256 valido + cierre de NEXORA + reinicio controlado al cerrar (OBS-05)
     bridge_upd = InstallerBridge(
         mode="update",
-        target_version="1.4.3",
+        target_version="1.4.4",
         installer_path=payload,
         expected_sha256=good_sha,
         is_dark=False,
@@ -939,7 +939,12 @@ def test_updater_app_install_update_execution_branches_and_slots(
     assert _pump_until(lambda: bridge_upd.done or bool(bridge_upd.errorText), timeout_s=5.0)
     assert bridge_upd.done is True
     assert closed_flag == [True]
-    assert launched_cmds and launched_cmds[0][0] == str(install_dir / "NEXORA.exe")
+    # OBS-05: no debe reiniciar NEXORA automaticamente mientras la ventana sigue abierta
+    assert launched_cmds == []
+    with monkeypatch.context() as m:
+        m.setattr(updater_app.QCoreApplication, "instance", staticmethod(lambda: None))
+        bridge_upd.closeApp()
+    assert len(launched_cmds) == 1 and launched_cmds[0][0] == str(install_dir / "NEXORA.exe")
 
     # 3) Error por SHA-256 corrupto en actualizacion -> done=False + errorText
     bridge_bad_sha = InstallerBridge(
@@ -1112,9 +1117,11 @@ def test_settings_vm_download_autostart_backup_restore_and_preferences(
             svm.downloadAndLaunchUpdater()
             assert _pump_until(lambda: not svm.downloadingUpdate, timeout_s=5.0)
         assert svm.updateDownloadProgress == 100
+        assert svm.preparingInstaller is True
         assert len(spawned) == 1 and "--mode" in spawned[0] and "update" in spawned[0]
 
-        # 5) downloadAndLaunchUpdater con SHA-256 alterado -> error seguro, 0 spawn adicional
+        # 5) Tras concluir el instalador previo, downloadAndLaunchUpdater con SHA-256 alterado -> error seguro
+        svm._preparing_installer = False
         spawned.clear()
         with respx.mock(assert_all_called=True) as router:
             router.get("https://example.invalid/SHA256SUMS.txt").mock(

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
+import mimetypes
 import re
-from collections.abc import Callable
+import shutil
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +19,7 @@ from nexora.application.ports.ocr_port import OcrPort
 from nexora.application.ports.unit_of_work import UnitOfWorkPort
 from nexora.domain.entities.assisgo import (
     AssisGoAttachmentContext,
+    AssisGoMessageAttachmentRef,
     Conversacion,
     MensajeConversacion,
 )
@@ -35,6 +40,55 @@ _TRANSCRIPT_EXTENSIONS = frozenset({".vtt", ".srt"})
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024  # 15 MB para PDF / DOCX
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB para imagenes OCR
 MAX_TEXT_BYTES = 2 * 1024 * 1024  # 2 MB para TXT / MD / CSV / JSON / SRT / VTT
+_SAFE_ATT_NAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+@dataclass(frozen=True, slots=True)
+class ResendPreparationResult:
+    """Resultado de recuperar y validar un mensaje y sus adjuntos reales antes de reenviar."""
+
+    clean_text: str
+    attachments: tuple[AssisGoAttachmentContext, ...] = ()
+    missing_files: tuple[str, ...] = ()
+    inaccessible_files: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing_files and not self.inaccessible_files
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sanitize_attachment_filename(name: str) -> str:
+    base = Path(name).name.replace("..", "_")
+    cleaned = _SAFE_ATT_NAME_RE.sub("_", base).strip(" ._")
+    return (cleaned or "adjunto")[:140]
+
+
+def strip_attachment_header(
+    content: str,
+    adjuntos: Sequence[AssisGoMessageAttachmentRef],
+) -> str:
+    """Elimina el prefijo visual '📎 archivo1 · 📎 archivo2\\n\\n' del contenido del usuario."""
+    text = content or ""
+    if adjuntos:
+        expected_prefix = " · ".join(f"📎 {a.filename}" for a in adjuntos) + "\n\n"
+        if text.startswith(expected_prefix):
+            return text[len(expected_prefix) :]
+    # Respaldo seguro si la linea inicial tiene formato exclusivo de etiquetas de adjuntos
+    first_sep = text.find("\n\n")
+    if first_sep > 0:
+        header_line = text[:first_sep]
+        parts = [p.strip() for p in header_line.split(" · ")]
+        if parts and all(p.startswith("📎 ") for p in parts):
+            return text[first_sep + 2 :]
+    return text
 
 
 class ManageAssisGoConversationsUseCase:
@@ -46,10 +100,12 @@ class ManageAssisGoConversationsUseCase:
         uow_factory: Callable[[], UnitOfWorkPort],
         document_condenser: DocumentCondenserPort | None = None,
         ocr_adapter: OcrPort | None = None,
+        attachments_root: Path | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._condenser = document_condenser
         self._ocr_adapter = ocr_adapter
+        self._attachments_root = attachments_root.resolve() if attachments_root is not None else None
 
     def list_conversations(self, *, limit: int = 30) -> list[Conversacion]:
         with self._uow_factory() as uow:
@@ -108,11 +164,116 @@ class ManageAssisGoConversationsUseCase:
             uow.commit()
             return updated
 
+    def get_message(self, conversation_id: int, message_id: int) -> MensajeConversacion | None:
+        with self._uow_factory() as uow:
+            return uow.assisgo_repo.get_message(conversation_id, message_id)
+
     def truncate_from_message(self, conversation_id: int, from_message_id: int) -> int:
         with self._uow_factory() as uow:
             count = uow.assisgo_repo.delete_messages_from(conversation_id, from_message_id)
             uow.commit()
             return count
+
+    def _persist_managed_attachment_copy(
+        self,
+        source_path: Path,
+        *,
+        digest: str,
+        original_filename: str,
+    ) -> Path:
+        """Guarda una copia gestionada deduplicada por SHA-256 para preservar el adjunto al reenviar."""
+        resolved_src = source_path.expanduser().resolve()
+        if self._attachments_root is None:
+            return resolved_src
+        # Si ya vive dentro del almacen gestionado, reutilizar sin duplicar
+        if resolved_src.is_relative_to(self._attachments_root):
+            return resolved_src
+        self._attachments_root.mkdir(parents=True, exist_ok=True)
+        safe_name = _sanitize_attachment_filename(original_filename)
+        dest = (self._attachments_root / f"{digest[:16]}_{safe_name}").resolve()
+        if not dest.is_relative_to(self._attachments_root):
+            raise DomainValidationError("Ruta de adjunto inválida (fuera del almacén gestionado).")
+        if not dest.is_file():
+            shutil.copy2(resolved_src, dest)
+        return dest
+
+    def prepare_resend_message(
+        self,
+        conversation_id: int,
+        message_id: int,
+        new_text: str | None = None,
+    ) -> ResendPreparationResult:
+        """Recupera el mensaje original y valida/re-procesa integramente sus archivos adjuntos."""
+        orig = self.get_message(conversation_id, message_id)
+        if orig is None:
+            raise DomainValidationError("El mensaje seleccionado ya no existe en esta conversación.")
+        if orig.rol != AssisGoMessageRole.USER:
+            raise DomainValidationError("Solo se pueden reenviar mensajes enviados por el usuario.")
+
+        raw_text = orig.contenido if new_text is None else new_text
+        clean_text = strip_attachment_header(raw_text, orig.adjuntos).strip()
+        if not clean_text:
+            raise DomainValidationError("El mensaje a reenviar no puede quedar vacío.")
+
+        if not orig.adjuntos:
+            return ResendPreparationResult(clean_text=clean_text)
+
+        recovered: list[AssisGoAttachmentContext] = []
+        missing: list[str] = []
+        inaccessible: list[str] = []
+        seen_keys: set[tuple[str, str]] = set()
+
+        for ref in orig.adjuntos:
+            dedup_key = (ref.sha256 or ref.source_path, ref.filename)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+
+            raw_src = ref.source_path.strip()
+            if not raw_src:
+                missing.append(ref.filename)
+                continue
+
+            src_path = Path(raw_src)
+            try:
+                exists = src_path.exists()
+                is_file = src_path.is_file() if exists else False
+            except OSError:
+                inaccessible.append(ref.filename)
+                continue
+
+            if not exists or not is_file:
+                missing.append(ref.filename)
+                continue
+
+            # Verificar accesibilidad real de lectura antes de procesar
+            try:
+                with src_path.open("rb") as fh:
+                    fh.read(1)
+            except OSError:
+                inaccessible.append(ref.filename)
+                continue
+
+            try:
+                ctx = self.extract_attachment_context(
+                    src_path,
+                    original_filename=ref.filename,
+                )
+            except DomainValidationError:
+                inaccessible.append(ref.filename)
+                continue
+            except OSError:
+                inaccessible.append(ref.filename)
+                continue
+
+            recovered.append(ctx)
+
+        return ResendPreparationResult(
+            clean_text=clean_text,
+            attachments=tuple(recovered),
+            missing_files=tuple(missing),
+            inaccessible_files=tuple(inaccessible),
+        )
 
     def export_conversation_html(self, conversation_id: int, target_path: Path) -> Path:
         """Exporta una conversacion como archivo HTML autocontenido (100% offline, sin dependencias)."""
@@ -321,13 +482,26 @@ class ManageAssisGoConversationsUseCase:
             uow.commit()
             return created
 
-    def extract_attachment_context(self, file_path: Path) -> AssisGoAttachmentContext:
+    def extract_attachment_context(
+        self,
+        file_path: Path,
+        *,
+        original_filename: str | None = None,
+    ) -> AssisGoAttachmentContext:
         """Extrae texto condensado de PDF/DOCX/TXT/MD, imagen (OCR) o transcripcion de audio.
 
         Rechaza archivos de video explicitamente conforme al alcance de v1.3 (Seccion 4.13.2).
+        Preserva referencia gestionada deduplicada por SHA-256 para reenvios integros (OBS-02).
         """
-        if not file_path.exists() or not file_path.is_file():
-            raise DomainValidationError(f"El archivo adjunto no existe: {file_path.name}")
+        display_name = (original_filename or file_path.name).strip() or file_path.name
+        try:
+            exists = file_path.exists() and file_path.is_file()
+        except OSError as exc:
+            raise DomainValidationError(
+                f"No se pudo acceder al archivo adjunto «{display_name}»."
+            ) from exc
+        if not exists:
+            raise DomainValidationError(f"El archivo adjunto no existe: {display_name}")
 
         ext = file_path.suffix.lower()
         if ext in _VIDEO_EXTENSIONS:
@@ -337,24 +511,39 @@ class ManageAssisGoConversationsUseCase:
             )
 
         # Validar tamano ANTES de cargar el archivo en memoria o invocar OCR/parser
-        size_bytes = file_path.stat().st_size
+        try:
+            size_bytes = int(file_path.stat().st_size)
+        except OSError as exc:
+            raise DomainValidationError(
+                f"No se pudo leer el archivo adjunto «{display_name}»."
+            ) from exc
         if size_bytes <= 0:
-            raise DomainValidationError(f"El archivo «{file_path.name}» está vacío.")
+            raise DomainValidationError(f"El archivo «{display_name}» está vacío.")
         if ext in _IMAGE_EXTENSIONS and size_bytes > MAX_IMAGE_BYTES:
             raise DomainValidationError(
-                f"La imagen «{file_path.name}» supera el límite máximo permitido de "
+                f"La imagen «{display_name}» supera el límite máximo permitido de "
                 f"{MAX_IMAGE_BYTES // (1024 * 1024)} MB para AssisGo."
             )
         if ext in _BINARY_DOC_EXTENSIONS and size_bytes > MAX_DOCUMENT_BYTES:
             raise DomainValidationError(
-                f"El documento «{file_path.name}» supera el límite máximo permitido de "
+                f"El documento «{display_name}» supera el límite máximo permitido de "
                 f"{MAX_DOCUMENT_BYTES // (1024 * 1024)} MB para AssisGo."
             )
         if (ext in _TEXT_DOC_EXTENSIONS or ext in _TRANSCRIPT_EXTENSIONS) and size_bytes > MAX_TEXT_BYTES:
             raise DomainValidationError(
-                f"El archivo de texto/transcripción «{file_path.name}» supera el límite máximo "
+                f"El archivo de texto/transcripción «{display_name}» supera el límite máximo "
                 f"permitido de {MAX_TEXT_BYTES // (1024 * 1024)} MB para AssisGo."
             )
+
+        try:
+            digest = _sha256_file(file_path)
+        except OSError as exc:
+            raise DomainValidationError(
+                f"No se pudo leer el contenido de «{display_name}»."
+            ) from exc
+
+        guessed_mime, _ = mimetypes.guess_type(display_name)
+        mime_type = guessed_mime or "application/octet-stream"
 
         if ext in _IMAGE_EXTENSIONS:
             if self._ocr_adapter is None or not self._ocr_adapter.is_available():
@@ -364,29 +553,43 @@ class ManageAssisGoConversationsUseCase:
             extracted = self._extract_image_ocr(file_path)
             if not extracted.strip():
                 raise DomainValidationError(
-                    f"No se pudo reconocer texto legible en la imagen «{file_path.name}»."
+                    f"No se pudo reconocer texto legible en la imagen «{display_name}»."
                 )
+            stored_path = self._persist_managed_attachment_copy(
+                file_path, digest=digest, original_filename=display_name
+            )
             return AssisGoAttachmentContext(
-                filename=file_path.name,
+                filename=display_name,
                 kind="image_ocr",
                 extracted_text=extracted[:2400],
+                source_path=str(stored_path),
+                mime_type=mime_type,
+                sha256=digest,
+                size_bytes=size_bytes,
             )
 
         if ext in _TRANSCRIPT_EXTENSIONS:
             raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
             if not raw:
-                raise DomainValidationError(f"La transcripción «{file_path.name}» está vacía.")
+                raise DomainValidationError(f"La transcripción «{display_name}» está vacía.")
             condensed = (
                 self._condenser.condense_raw_text_for_ai(
-                    raw, max_chars=2200, source_name=file_path.name
+                    raw, max_chars=2200, source_name=display_name
                 )
                 if self._condenser is not None
                 else raw[:2200]
             )
+            stored_path = self._persist_managed_attachment_copy(
+                file_path, digest=digest, original_filename=display_name
+            )
             return AssisGoAttachmentContext(
-                filename=file_path.name,
+                filename=display_name,
                 kind="audio_transcript",
                 extracted_text=condensed,
+                source_path=str(stored_path),
+                mime_type=mime_type,
+                sha256=digest,
+                size_bytes=size_bytes,
             )
 
         if ext in _DOCUMENT_EXTENSIONS:
@@ -396,12 +599,19 @@ class ManageAssisGoConversationsUseCase:
                 text = file_path.read_text(encoding="utf-8", errors="replace")[:2200]
             if not text.strip():
                 raise DomainValidationError(
-                    f"No se pudo extraer texto legible de «{file_path.name}»."
+                    f"No se pudo extraer texto legible de «{display_name}»."
                 )
+            stored_path = self._persist_managed_attachment_copy(
+                file_path, digest=digest, original_filename=display_name
+            )
             return AssisGoAttachmentContext(
-                filename=file_path.name,
+                filename=display_name,
                 kind="document",
                 extracted_text=text,
+                source_path=str(stored_path),
+                mime_type=mime_type,
+                sha256=digest,
+                size_bytes=size_bytes,
             )
 
         raise DomainValidationError(

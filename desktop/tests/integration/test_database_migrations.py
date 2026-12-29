@@ -42,7 +42,7 @@ from nexora.infrastructure.persistence.database.orm_models import (
 )
 from nexora.infrastructure.persistence.repositories.uow import SqlAlchemyUnitOfWork
 
-HEAD_REVISION = "20261227_0017"
+HEAD_REVISION = "20261228_0018"
 EXPECTED_NON_ORM_ARCHIVE_TABLES: frozenset[str] = frozenset(
     {
         "sync_legacy_0011_conexiones_archive",
@@ -825,6 +825,7 @@ def test_full_chain_0001_to_head_preserves_all_phase_columns_and_0009_drafts(
         "20261221_0013",
         "20261224_0014",
         "20261225_0015",
+        "20261227_0017",
         HEAD_REVISION,
     ):
         run_safe_migrations(db_path, backups_dir, target_revision=rev)

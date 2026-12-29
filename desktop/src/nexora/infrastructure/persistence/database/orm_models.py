@@ -1159,6 +1159,7 @@ class MensajeConversacionORM(Base):
     rol: Mapped[str] = mapped_column(String(16), nullable=False)
     contenido: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tool_calls_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    adjuntos_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     proveedor: Mapped[str] = mapped_column(String(48), nullable=False, default="")

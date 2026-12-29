@@ -20,6 +20,10 @@ Window {
            ? "Desinstalar NEXORA"
            : (installerBridge.mode === "update" ? "Actualizar NEXORA" : "Instalar NEXORA")
 
+    onClosing: function(close) {
+        installerBridge.onWindowClosing()
+    }
+
     readonly property bool isDark: installerBridge.isDark
     readonly property color bgMain: isDark ? "#0B1220" : "#F5F8FD"
     readonly property color panelLeft: isDark ? "#111C2E" : "#FFFFFF"
@@ -758,6 +762,7 @@ Window {
 
                 Button {
                     id: btnClose
+                    objectName: "installerCloseButton"
                     text: "Cerrar"
                     hoverEnabled: true
                     onClicked: installerBridge.closeApp()

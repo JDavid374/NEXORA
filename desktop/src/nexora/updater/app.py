@@ -106,6 +106,10 @@ class InstallerBridge(QObject):
         self._error = ""
         self._pending_cleanup_dir: Path | None = None
         self._cleanup_launched = False
+        self._relaunch_lock = threading.Lock()
+        self._nexora_launched = False
+        self._close_finalized = False
+        self._managed_by_main = False
 
         # Seleccion de activos visuales por tema (light/ vs dark/)
         self._assets_dir = self._resolve_assets_dir()
@@ -148,8 +152,6 @@ class InstallerBridge(QObject):
         self.stateChanged.emit()
         if done:
             self.finished.emit(True, "")
-            if self._mode == "update":
-                QTimer.singleShot(1600, self.closeApp)
         elif error:
             self.finished.emit(False, error)
 
@@ -312,6 +314,29 @@ class InstallerBridge(QObject):
         if exe.is_file():
             subprocess.Popen([str(exe)], cwd=str(target_dir))
 
+    def should_relaunch_on_close(self) -> bool:
+        """Indica si debe iniciarse NEXORA al cerrar (solo tras actualizacion completada sin error)."""
+        return self._mode == "update" and self._done and not self._error
+
+    def launch_nexora_once(self) -> bool:
+        """Garantiza que NEXORA.exe se inicie como maximo una sola vez (idempotente y thread-safe)."""
+        with self._relaunch_lock:
+            if self._nexora_launched:
+                return False
+            self._nexora_launched = True
+        self._launch_nexora_exe()
+        return True
+
+    def finalize_close_and_relaunch(self) -> None:
+        """Finaliza la limpieza pendiente y, si aplica, reinicia NEXORA exactamente una vez."""
+        with self._relaunch_lock:
+            if self._close_finalized:
+                return
+            self._close_finalized = True
+        self.launch_pending_dir_cleanup()
+        if self.should_relaunch_on_close():
+            self.launch_nexora_once()
+
     def _run_payload_with_progress(
         self,
         cmd: list[str],
@@ -374,11 +399,9 @@ class InstallerBridge(QObject):
                 raise RuntimeError(f"El instalador finalizó con código {rc}.")
 
             self._emit_progress(95, "Finalizando configuración y conservando tus datos...")
-            if auto_launch:
-                self._launch_nexora_exe()
 
             done_msg = (
-                "¡Actualización completada!"
+                "¡Actualización completada! Pulsa Cerrar para reiniciar NEXORA."
                 if self._mode == "update"
                 else "¡NEXORA se ha instalado correctamente!"
             )
@@ -438,7 +461,7 @@ class InstallerBridge(QObject):
 
     @Slot()
     def launchInstalledApp(self) -> None:
-        self._launch_nexora_exe()
+        self.launch_nexora_once()
         self.closeApp()
 
     def _execute_uninstall(
@@ -559,10 +582,21 @@ class InstallerBridge(QObject):
 
     @Slot()
     def closeApp(self) -> None:
-        self.launch_pending_dir_cleanup()
+        """Cierre controlado invocado por el boton Cerrar/Cancelar (compartido con el boton X)."""
         app = QCoreApplication.instance()
         if app is not None:
             app.quit()
+        if not self._managed_by_main:
+            self.finalize_close_and_relaunch()
+
+    @Slot()
+    def onWindowClosing(self) -> None:
+        """Cierre controlado invocado al pulsar el boton X de Windows (misma ruta que Cerrar)."""
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.quit()
+        if not self._managed_by_main:
+            self.finalize_close_and_relaunch()
 
 
 def _maybe_forward_silent_inno_args(raw_argv: Sequence[str]) -> int | None:
@@ -626,6 +660,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         is_dark=is_dark,
         install_dir=default_install_dir,
     )
+    bridge._managed_by_main = True
 
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(paths.qml_dir))
@@ -643,11 +678,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode == "update":
         QTimer.singleShot(250, bridge.startInstallOrUpdate)
 
-    rc = int(app.exec())
-    bridge.launch_pending_dir_cleanup()
-    engine.clearComponentCache()
-    engine.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    try:
+        rc = int(app.exec())
+    finally:
+        engine.clearComponentCache()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        bridge.finalize_close_and_relaunch()
     return rc
 
 

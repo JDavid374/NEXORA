@@ -63,9 +63,11 @@ class SettingsViewModel(BaseViewModel):
         self._updater = GitHubReleasesUpdater()
         self._checking_updates = False
         self._downloading_update = False
+        self._preparing_installer = False
         self._update_download_progress = 0
         self._latest_release: ReleaseInfo | None = None
         self._update_available = False
+        self._spawned_updater_proc: subprocess.Popen[Any] | None = None
 
         # B) Temporizador de comprobacion PERIODICA durante la ejecucion (respeta auto_check_enabled,
         #    last_check_utc y check_interval_days sin interferir con la comprobacion obligatoria de inicio).
@@ -74,11 +76,28 @@ class SettingsViewModel(BaseViewModel):
         self._periodic_update_timer.timeout.connect(self.runPeriodicUpdateCheckIfDue)
         self._periodic_update_timer.start()
 
+        # Monitor ligero del proceso del instalador durante la transicion (OBS-04, creacion perezosa)
+        self._updater_proc_timer: QTimer | None = None
+
+    def _ensure_updater_proc_timer(self) -> QTimer:
+        if self._updater_proc_timer is None:
+            timer = QTimer(self)
+            timer.setInterval(800)
+            timer.timeout.connect(self._poll_spawned_updater)
+            self._updater_proc_timer = timer
+        return self._updater_proc_timer
+
     def stop_background_tasks(self) -> None:
         """Detiene el temporizador periodico de actualizaciones antes del cierre del contenedor."""
         self._periodic_update_timer.stop()
         with contextlib.suppress(RuntimeError, TypeError):
             self._periodic_update_timer.timeout.disconnect(self.runPeriodicUpdateCheckIfDue)
+        if self._updater_proc_timer is not None:
+            self._updater_proc_timer.stop()
+            with contextlib.suppress(RuntimeError, TypeError):
+                self._updater_proc_timer.timeout.disconnect(self._poll_spawned_updater)
+            self._updater_proc_timer = None
+        self._spawned_updater_proc = None
 
     def _emit_daily_load_updated(self) -> None:
         self.settingsChanged.emit()
@@ -487,6 +506,22 @@ class SettingsViewModel(BaseViewModel):
     def downloadingUpdate(self) -> bool:
         return self._downloading_update
 
+    @Property(bool, notify=updatesStateChanged)
+    def preparingInstaller(self) -> bool:
+        return self._preparing_installer
+
+    @Property(bool, notify=updatesStateChanged)
+    def updateBusy(self) -> bool:
+        return self._downloading_update or self._preparing_installer
+
+    @Property(str, notify=updatesStateChanged)
+    def updateActionLabel(self) -> str:
+        if self._downloading_update:
+            return "Descargando..."
+        if self._preparing_installer:
+            return "Iniciando instalador..."
+        return "Actualizar ahora"
+
     @Property(int, notify=updatesStateChanged)
     def updateDownloadProgress(self) -> int:
         return self._update_download_progress
@@ -514,7 +549,7 @@ class SettingsViewModel(BaseViewModel):
 
     def apply_startup_update_result(self, result: UpdateCheckResult) -> None:
         """Aplica el resultado de la comprobacion obligatoria de inicio sin alterar `last_check_utc` periodico."""
-        if not result.checked or self._checking_updates or self._downloading_update:
+        if not result.checked or self._checking_updates or self._downloading_update or self._preparing_installer:
             return
         self._latest_release = result.latest_release
         self._update_available = bool(result.update_available and result.latest_release is not None)
@@ -525,7 +560,7 @@ class SettingsViewModel(BaseViewModel):
     @Slot(result=bool)
     def runPeriodicUpdateCheckIfDue(self, now_utc: datetime | None = None) -> bool:
         """Ejecuta la comprobacion PERIODICA si esta habilitada, vencida y no hay otra consulta activa."""
-        if self._checking_updates or self._downloading_update:
+        if self._checking_updates or self._downloading_update or self._preparing_installer:
             return False
         if not self._updater.should_check_automatically(self._config.updates, now_utc=now_utc):
             return False
@@ -564,7 +599,7 @@ class SettingsViewModel(BaseViewModel):
     @Slot()
     def checkForUpdatesNow(self) -> None:
         """Comprueba manualmente si hay una nueva version `desktop-v*` en GitHub Releases."""
-        if self._checking_updates or self._downloading_update:
+        if self._checking_updates or self._downloading_update or self._preparing_installer:
             return
         self._checking_updates = True
         self.updatesStateChanged.emit()
@@ -615,20 +650,45 @@ class SettingsViewModel(BaseViewModel):
     @Slot()
     def skipUpdateVersion(self) -> None:
         """Omite la version anunciada actualmente para no volver a insistir en el arranque."""
-        if self._latest_release is None:
+        if self._latest_release is None or self._downloading_update or self._preparing_installer:
             return
         self._config.updates.skipped_version = self._latest_release.version
         self._config_manager.save(self._config)
         self._update_available = False
         self.updatesStateChanged.emit()
 
+    def _poll_spawned_updater(self) -> None:
+        """Detecta si el instalador lanzado termino sin cerrar NEXORA (cancelacion o error)."""
+        proc = self._spawned_updater_proc
+        if proc is None:
+            if self._updater_proc_timer is not None:
+                self._updater_proc_timer.stop()
+            return
+        rc = proc.poll() if hasattr(proc, "poll") else None
+        if rc is None:
+            return
+        if self._updater_proc_timer is not None:
+            self._updater_proc_timer.stop()
+        self._spawned_updater_proc = None
+        if self._preparing_installer:
+            self._preparing_installer = False
+            self._update_download_progress = 0
+            self.updatesStateChanged.emit()
+        if rc != 0:
+            self._notifier.notify(
+                "No se pudo iniciar el actualizador",
+                f"El instalador se cerró inesperadamente (código {rc}). Puedes intentarlo de nuevo.",
+                NotificationLevel.ERROR,
+            )
+
     @Slot()
     def downloadAndLaunchUpdater(self) -> None:
-        """Descarga el instalador, verifica SHA-256 y abre `NEXORA-Updater.exe`."""
+        """Descarga el instalador, verifica SHA-256 y transiciona a `NEXORA-Updater.exe` sin duplicados."""
         release = self._latest_release
-        if release is None or self._downloading_update:
+        if release is None or self._downloading_update or self._preparing_installer:
             return
         self._downloading_update = True
+        self._preparing_installer = False
         self._update_download_progress = 0
         self.updatesStateChanged.emit()
 
@@ -646,17 +706,27 @@ class SettingsViewModel(BaseViewModel):
         def _on_ok(result: tuple[Path, str]) -> None:
             installer_path, expected_sha = result
             self._downloading_update = False
+            self._preparing_installer = True
             self._update_download_progress = 100
             self.updatesStateChanged.emit()
-            self._spawn_updater_process(
+            launched = self._spawn_updater_process(
                 mode="update",
                 installer_path=installer_path,
                 expected_sha=expected_sha,
                 version=release.version,
             )
+            if not launched:
+                self._preparing_installer = False
+                self._update_download_progress = 0
+                self.updatesStateChanged.emit()
+            elif self._spawned_updater_proc is not None and hasattr(
+                self._spawned_updater_proc, "poll"
+            ):
+                self._ensure_updater_proc_timer().start()
 
         def _on_err(err: str) -> None:
             self._downloading_update = False
+            self._preparing_installer = False
             self._update_download_progress = 0
             self.updatesStateChanged.emit()
             self._notifier.notify(
@@ -700,9 +770,10 @@ class SettingsViewModel(BaseViewModel):
                 if version:
                     cmd.extend(["--version", version])
                 try:
-                    subprocess.Popen(cmd)
+                    self._spawned_updater_proc = subprocess.Popen(cmd)
                     return True
                 except OSError as exc:
+                    self._spawned_updater_proc = None
                     self._notifier.notify(
                         "No se pudo iniciar el actualizador",
                         str(exc),
@@ -730,9 +801,13 @@ class SettingsViewModel(BaseViewModel):
             cmd.extend(["--version", version])
 
         try:
-            subprocess.Popen(cmd)
+            proc = subprocess.Popen(cmd)
+            if mode == "update":
+                self._spawned_updater_proc = proc
             return True
         except OSError as exc:
+            if mode == "update":
+                self._spawned_updater_proc = None
             self._notifier.notify(
                 "No se pudo iniciar el asistente",
                 str(exc),

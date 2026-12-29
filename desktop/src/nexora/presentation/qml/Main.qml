@@ -407,12 +407,16 @@ Window {
     // Dialogo de nueva version disponible (GitHub Releases desktop-v*)
     NexoraPopup {
         id: updateAvailablePopup
+        objectName: "updateAvailablePopup"
         parent: Overlay.overlay
         modal: true
         focus: true
         anchors.centerIn: Overlay.overlay
         width: 460
         padding: 22
+        closePolicy: settingsVm.updateBusy
+                     ? Popup.NoAutoClose
+                     : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
         Overlay.modal: Rectangle { color: Theme.scrim }
 
@@ -461,16 +465,51 @@ Window {
                 border.color: Theme.border
                 clip: true
 
-                ScrollView {
-                    id: notesScroll
+                Flickable {
+                    id: notesFlickable
+                    objectName: "releaseNotesFlickable"
                     anchors.fill: parent
                     anchors.margins: 10
-                    contentWidth: availableWidth
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     clip: true
+                    contentWidth: width
+                    contentHeight: notesTxt.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    ScrollBar.vertical: ScrollBar {
+                        id: notesVBar
+                        policy: ScrollBar.AsNeeded
+                        interactive: true
+                    }
+
+                    readonly property real wheelStepPx: 36
+
+                    function scrollByWheelDelta(angleDeltaY, pixelDeltaY) {
+                        var maxY = Math.max(0, contentHeight - height)
+                        if (maxY <= 0) return
+                        var deltaPx = 0
+                        if (pixelDeltaY !== undefined && pixelDeltaY !== 0) {
+                            deltaPx = -pixelDeltaY * 0.5
+                        } else if (angleDeltaY !== 0) {
+                            deltaPx = -(angleDeltaY / 120.0) * wheelStepPx
+                        }
+                        if (deltaPx === 0) return
+                        contentY = Math.max(0, Math.min(maxY, contentY + deltaPx))
+                    }
+
+                    WheelHandler {
+                        id: notesWheelHandler
+                        objectName: "releaseNotesWheelHandler"
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: function(event) {
+                            notesFlickable.scrollByWheelDelta(event.angleDelta.y, event.pixelDelta.y)
+                            event.accepted = true
+                        }
+                    }
+
                     Text {
                         id: notesTxt
-                        width: notesScroll.availableWidth
+                        objectName: "releaseNotesText"
+                        width: Math.max(0, notesFlickable.width - (notesVBar.visible ? notesVBar.width + 4 : 0))
                         text: settingsVm.latestReleaseNotes
                         textFormat: Text.MarkdownText
                         font.family: Theme.fontBody
@@ -482,7 +521,9 @@ Window {
             }
 
             ProgressBar {
-                visible: settingsVm.downloadingUpdate
+                objectName: "updateProgressBar"
+                visible: settingsVm.updateBusy
+                indeterminate: settingsVm.preparingInstaller
                 Layout.fillWidth: true
                 from: 0
                 to: 100
@@ -494,9 +535,10 @@ Window {
                 spacing: 8
 
                 NexoraButton {
+                    objectName: "updateSkipButton"
                     text: "Omitir esta versión"
                     variant: "ghost"
-                    enabled: !settingsVm.downloadingUpdate
+                    enabled: !settingsVm.updateBusy
                     onClicked: {
                         settingsVm.skipUpdateVersion()
                         updateAvailablePopup.close()
@@ -506,16 +548,18 @@ Window {
                 Item { Layout.fillWidth: true }
 
                 NexoraButton {
+                    objectName: "updateLaterButton"
                     text: "Más tarde"
                     variant: "secondary"
-                    enabled: !settingsVm.downloadingUpdate
+                    enabled: !settingsVm.updateBusy
                     onClicked: updateAvailablePopup.close()
                 }
 
                 NexoraButton {
-                    text: settingsVm.downloadingUpdate ? "Descargando..." : "Actualizar ahora"
+                    objectName: "updateActionButton"
+                    text: settingsVm.updateActionLabel
                     variant: "primary"
-                    enabled: !settingsVm.downloadingUpdate
+                    enabled: !settingsVm.updateBusy
                     onClicked: settingsVm.downloadAndLaunchUpdater()
                 }
             }

@@ -900,6 +900,7 @@ def build_app_container(
         uow_factory=_uow_factory,
         document_condenser=doc_condenser,
         ocr_adapter=ocr_adapter,
+        attachments_root=paths.attachments_dir / "assisgo",
     )
     assisgo_vm = AssisGoViewModel(
         execute_turn_uc=execute_assisgo_turn_uc,

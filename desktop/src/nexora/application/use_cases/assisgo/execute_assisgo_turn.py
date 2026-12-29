@@ -39,6 +39,7 @@ from nexora.application.services.assisgo_context_builder import (
 from nexora.application.services.assisgo_tool_registry import AssisGoToolRegistry
 from nexora.application.services.event_bus import DomainEvent, EventBus
 from nexora.domain.entities.assisgo import (
+    AssisGoAttachmentContext,
     Conversacion,
     MensajeConversacion,
     OperacionAsistente,
@@ -330,9 +331,19 @@ class ExecuteAssisGoTurnUseCase:
 
             assert conv.id is not None
             conv_id = int(conv.id)
+            unique_attachments: list[AssisGoAttachmentContext] = []
+            seen_att_keys: set[tuple[str, str]] = set()
+            for att in cmd.attachments:
+                dedup_key = (att.sha256 or att.source_path, att.filename)
+                if dedup_key in seen_att_keys:
+                    continue
+                seen_att_keys.add(dedup_key)
+                unique_attachments.append(att)
+            effective_attachments = tuple(unique_attachments)
+
             visible_user_content = user_text
-            if cmd.attachments:
-                att_labels = " · ".join(f"📎 {a.filename}" for a in cmd.attachments)
+            if effective_attachments:
+                att_labels = " · ".join(f"📎 {a.filename}" for a in effective_attachments)
                 visible_user_content = f"{att_labels}\n\n{user_text}"
             user_msg = uow.assisgo_repo.add_message(
                 MensajeConversacion(
@@ -340,6 +351,7 @@ class ExecuteAssisGoTurnUseCase:
                     conversacion_id=conv_id,
                     rol=AssisGoMessageRole.USER,
                     contenido=visible_user_content,
+                    adjuntos=tuple(a.to_message_ref() for a in effective_attachments),
                 )
             )
             uow.commit()
@@ -357,7 +369,7 @@ class ExecuteAssisGoTurnUseCase:
             daily_load=cmd.daily_load,
             timezone_name=cmd.timezone_name,
             context_ref=cmd.context_ref,
-            attachments=cmd.attachments,
+            attachments=effective_attachments,
             eco_json_fallback=self._ai_service.is_eco_local_profile,
             compact_context=is_local,
             boundary_token=boundary_token,

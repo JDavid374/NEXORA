@@ -12,6 +12,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from nexora.domain.entities.assisgo import (
+    AssisGoMessageAttachmentRef,
     Conversacion,
     MensajeConversacion,
     OperacionAsistente,
@@ -46,6 +47,53 @@ def _loads_dict(raw: str) -> dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {}
     except Exception:
         return {}
+
+
+def _loads_attachments(raw: str) -> tuple[AssisGoMessageAttachmentRef, ...]:
+    try:
+        parsed = json.loads(raw or "[]")
+    except Exception:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    refs: list[AssisGoMessageAttachmentRef] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        filename = str(item.get("filename") or "").strip()
+        kind = str(item.get("kind") or "").strip()
+        source_path = str(item.get("source_path") or "").strip()
+        if not filename or kind not in {"document", "image_ocr", "audio_transcript"}:
+            continue
+        try:
+            refs.append(
+                AssisGoMessageAttachmentRef(
+                    filename=filename,
+                    kind=kind,
+                    source_path=source_path,
+                    mime_type=str(item.get("mime_type") or "").strip(),
+                    sha256=str(item.get("sha256") or "").strip(),
+                    size_bytes=max(0, int(item.get("size_bytes") or 0)),
+                )
+            )
+        except Exception:
+            continue
+    return tuple(refs)
+
+
+def _dumps_attachments(items: Sequence[AssisGoMessageAttachmentRef]) -> str:
+    payload = [
+        {
+            "filename": a.filename,
+            "kind": a.kind,
+            "source_path": a.source_path,
+            "mime_type": a.mime_type,
+            "sha256": a.sha256,
+            "size_bytes": max(0, int(a.size_bytes)),
+        }
+        for a in items
+    ]
+    return json.dumps(payload, ensure_ascii=False)
 
 
 class AssisGoRepository:
@@ -88,6 +136,7 @@ class AssisGoRepository:
             proveedor=row.proveedor or "",
             modelo=row.modelo or "",
             created_at=_as_utc(row.created_at) or datetime.now(UTC),
+            adjuntos=_loads_attachments(getattr(row, "adjuntos_json", "[]") or "[]"),
         )
 
     @staticmethod
@@ -167,6 +216,17 @@ class AssisGoRepository:
         self._session.flush()
         return True
 
+    def get_message(
+        self,
+        conversation_id: int,
+        message_id: int,
+    ) -> MensajeConversacion | None:
+        """Recupera un mensaje especifico verificando que pertenezca a la conversacion."""
+        row = self._session.get(MensajeConversacionORM, int(message_id))
+        if row is None or int(row.conversacion_id) != int(conversation_id):
+            return None
+        return self._to_msg(row)
+
     def delete_messages_from(
         self,
         conversation_id: int,
@@ -208,6 +268,7 @@ class AssisGoRepository:
             rol=message.rol.value,
             contenido=message.contenido,
             tool_calls_json=message.tool_calls_json or "[]",
+            adjuntos_json=_dumps_attachments(message.adjuntos),
             tokens_in=max(0, int(message.tokens_in)),
             tokens_out=max(0, int(message.tokens_out)),
             proveedor=message.proveedor[:48],

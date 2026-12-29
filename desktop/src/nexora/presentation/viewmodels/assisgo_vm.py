@@ -29,6 +29,8 @@ from nexora.application.use_cases.assisgo.execute_assisgo_turn import (
 )
 from nexora.application.use_cases.assisgo.manage_conversations import (
     ManageAssisGoConversationsUseCase,
+    ResendPreparationResult,
+    strip_attachment_header,
 )
 from nexora.domain.entities.assisgo import (
     AssisGoAttachmentContext,
@@ -77,6 +79,11 @@ def _msg_to_dict(m: MensajeConversacion, tz_name: str = "America/Bogota") -> dic
         "id": int(m.id or -1),
         "rol": m.rol.value,
         "contenido": m.contenido,
+        "texto_usuario": strip_attachment_header(m.contenido, m.adjuntos),
+        "adjuntos": [
+            {"filename": a.filename, "kind": a.kind, "mime_type": a.mime_type}
+            for a in m.adjuntos
+        ],
         "tokens_total": int(m.tokens_in + m.tokens_out),
         "proveedor": m.proveedor,
         "modelo": m.modelo,
@@ -511,14 +518,25 @@ class AssisGoViewModel(BaseViewModel):
             self._shell_vm.hideLoading()
             ok_items, errs = res
             if ok_items:
-                self._attachments.extend(ok_items)
-                self.attachmentsChanged.emit()
-                names = ", ".join(f"«{a.filename}»" for a in ok_items)
-                self._notifier.notify(
-                    "Adjunto listo para AssisGo",
-                    f"Se incorporó {names} al próximo mensaje.",
-                    NotificationLevel.INFO,
-                )
+                existing_keys = {
+                    (a.sha256 or a.source_path, a.filename) for a in self._attachments
+                }
+                added: list[AssisGoAttachmentContext] = []
+                for item in ok_items:
+                    key = (item.sha256 or item.source_path, item.filename)
+                    if key in existing_keys:
+                        continue
+                    existing_keys.add(key)
+                    self._attachments.append(item)
+                    added.append(item)
+                if added:
+                    self.attachmentsChanged.emit()
+                    names = ", ".join(f"«{a.filename}»" for a in added)
+                    self._notifier.notify(
+                        "Adjunto listo para AssisGo",
+                        f"Se incorporó {names} al próximo mensaje.",
+                        NotificationLevel.INFO,
+                    )
             if errs:
                 self._notifier.notify(
                     "No se pudo adjuntar el archivo",
@@ -594,6 +612,15 @@ class AssisGoViewModel(BaseViewModel):
 
     @Slot(str)
     def sendMessage(self, text: str) -> None:
+        self._enqueue_send_message(text, attachments_override=None, preserve_composer_attachments=False)
+
+    def _enqueue_send_message(
+        self,
+        text: str,
+        *,
+        attachments_override: tuple[AssisGoAttachmentContext, ...] | None,
+        preserve_composer_attachments: bool,
+    ) -> None:
         prompt = text.strip()
         if not prompt or self._is_streaming:
             return
@@ -616,12 +643,16 @@ class AssisGoViewModel(BaseViewModel):
         self._is_first_turn_for_title = conv_id is None
         self._pending_title_user_prompt = prompt if conv_id is None else ""
         context_ref = self._active_context_ref
-        attachments = tuple(self._attachments)
+        attachments = (
+            tuple(attachments_override)
+            if attachments_override is not None
+            else tuple(self._attachments)
+        )
 
-        # Limpiar chips de un solo turno tras encolar
+        # Limpiar chips de un solo turno tras encolar (preservando compositor en reenvios)
         self._active_context_ref = None
         self.contextRefChanged.emit()
-        if self._attachments:
+        if not preserve_composer_attachments and self._attachments:
             self._attachments.clear()
             self.attachmentsChanged.emit()
 
@@ -636,6 +667,11 @@ class AssisGoViewModel(BaseViewModel):
                 "id": -1,
                 "rol": "user",
                 "contenido": optimistic_text,
+                "texto_usuario": prompt,
+                "adjuntos": [
+                    {"filename": a.filename, "kind": a.kind, "mime_type": a.mime_type}
+                    for a in attachments
+                ],
                 "tokens_total": 0,
                 "proveedor": "",
                 "modelo": "",
@@ -792,16 +828,82 @@ class AssisGoViewModel(BaseViewModel):
 
     @Slot(int, str)
     def resendMessage(self, message_id: int, new_text: str) -> None:
-        """Trunca el hilo desde `message_id` y reenvia el mensaje preservando el contexto previo."""
+        """Recupera adjuntos reales, trunca el hilo desde `message_id` y reenvia preservando todo."""
         prompt = new_text.strip()
-        if not prompt or self._is_streaming:
+        if not prompt or self._is_streaming or self.busy:
             return
         cid = self._active_conversation_id
         mid = int(message_id)
-        if cid > 0 and mid > 0:
+        if cid <= 0 or mid <= 0:
+            self._enqueue_send_message(
+                prompt,
+                attachments_override=(),
+                preserve_composer_attachments=True,
+            )
+            return
+
+        # Verificar existencia y validar adjuntos reales ANTES de truncar el hilo original
+        orig_msg = self._manage_convs_uc.get_message(cid, mid)
+        if orig_msg is None:
+            self._notifier.notify(
+                "No se pudo reenviar",
+                "El mensaje seleccionado ya no se encuentra disponible.",
+                NotificationLevel.WARNING,
+            )
+            return
+
+        if not orig_msg.adjuntos:
+            clean_prompt = strip_attachment_header(prompt, orig_msg.adjuntos).strip()
+            if not clean_prompt:
+                return
             self._manage_convs_uc.truncate_from_message(cid, mid)
             self._load_active_conversation()
-        self.sendMessage(prompt)
+            self._enqueue_send_message(
+                clean_prompt,
+                attachments_override=(),
+                preserve_composer_attachments=True,
+            )
+            return
+
+        self._set_busy(True)
+        self._shell_vm.showLoading("Preparando adjuntos para reenviar...", -1)
+
+        def _prepare() -> ResendPreparationResult:
+            return self._manage_convs_uc.prepare_resend_message(cid, mid, prompt)
+
+        def _on_prepared(prep: ResendPreparationResult) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            if not prep.ok:
+                details: list[str] = []
+                if prep.missing_files:
+                    details.append("No encontrados: " + ", ".join(prep.missing_files))
+                if prep.inaccessible_files:
+                    details.append("Inaccesibles: " + ", ".join(prep.inaccessible_files))
+                self._notifier.notify(
+                    "No se pudo reenviar con los adjuntos",
+                    " · ".join(details) + ". Se conservó el mensaje original sin cambios.",
+                    NotificationLevel.WARNING,
+                )
+                return
+            self._manage_convs_uc.truncate_from_message(cid, mid)
+            self._load_active_conversation()
+            self._enqueue_send_message(
+                prep.clean_text,
+                attachments_override=prep.attachments,
+                preserve_composer_attachments=True,
+            )
+
+        def _on_prepare_err(err: str) -> None:
+            self._set_busy(False)
+            self._shell_vm.hideLoading()
+            self._notifier.notify(
+                "No se pudo reenviar el mensaje",
+                err,
+                NotificationLevel.WARNING,
+            )
+
+        self._worker_pool.submit(_prepare, on_success=_on_prepared, on_error=_on_prepare_err)
 
     @Slot(str)
     def exportActiveConversationHtml(self, file_url_or_path: str) -> None:

@@ -600,6 +600,11 @@ class AssisGoRepositoryPort(Protocol):
         limit: int = 200,
     ) -> list[MensajeConversacion]: ...
 
+    def get_message(
+        self,
+        conversation_id: int,
+        message_id: int,
+    ) -> MensajeConversacion | None: ...
     def delete_messages_from(
         self,
         conversation_id: int,

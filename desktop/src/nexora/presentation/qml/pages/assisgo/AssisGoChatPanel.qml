@@ -496,7 +496,9 @@ Item {
                                     enabled: !assisgoVm.isStreaming
                                     onTriggered: {
                                         editMessagePopup.targetMessageId = msgRow.modelData.id
-                                        editMessageInput.text = msgRow.modelData.contenido
+                                        editMessageInput.text = msgRow.modelData.texto_usuario
+                                                                ? msgRow.modelData.texto_usuario
+                                                                : msgRow.modelData.contenido
                                         editMessagePopup.open()
                                         editMessageInput.forceActiveFocus()
                                     }
@@ -509,7 +511,9 @@ Item {
                                     enabled: !assisgoVm.isStreaming
                                     onTriggered: assisgoVm.resendMessage(
                                         msgRow.modelData.id,
-                                        msgRow.modelData.contenido
+                                        msgRow.modelData.texto_usuario
+                                        ? msgRow.modelData.texto_usuario
+                                        : msgRow.modelData.contenido
                                     )
                                 }
                             }

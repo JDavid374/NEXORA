@@ -42,18 +42,52 @@ class AssisGoContextRef:
 
 
 @dataclass(frozen=True, slots=True)
+class AssisGoMessageAttachmentRef:
+    """Referencia persistida de un archivo adjunto asociado a un mensaje de AssisGo."""
+
+    filename: str
+    kind: str  # "document" | "image_ocr" | "audio_transcript"
+    source_path: str
+    mime_type: str = ""
+    sha256: str = ""
+    size_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"document", "image_ocr", "audio_transcript"}:
+            raise DomainValidationError(
+                f"Tipo de adjunto no soportado por AssisGo: {self.kind!r}."
+            )
+        if not self.filename.strip():
+            raise DomainValidationError("El nombre de archivo del adjunto no puede estar vacio.")
+
+
+@dataclass(frozen=True, slots=True)
 class AssisGoAttachmentContext:
     """Contenido condensado de un adjunto (documento, imagen OCR o transcripcion de audio)."""
 
     filename: str
     kind: str  # "document" | "image_ocr" | "audio_transcript"
     extracted_text: str
+    source_path: str = ""
+    mime_type: str = ""
+    sha256: str = ""
+    size_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.kind not in {"document", "image_ocr", "audio_transcript"}:
             raise DomainValidationError(
-                f"Tipo de adjunto no soportado por AssisGo v1.3.2: {self.kind!r}."
+                f"Tipo de adjunto no soportado por AssisGo: {self.kind!r}."
             )
+
+    def to_message_ref(self) -> AssisGoMessageAttachmentRef:
+        return AssisGoMessageAttachmentRef(
+            filename=self.filename,
+            kind=self.kind,
+            source_path=self.source_path,
+            mime_type=self.mime_type,
+            sha256=self.sha256,
+            size_bytes=max(0, int(self.size_bytes)),
+        )
 
 
 @dataclass(slots=True)
@@ -89,6 +123,7 @@ class MensajeConversacion:
     proveedor: str = ""
     modelo: str = ""
     created_at: datetime = field(default_factory=_utcnow)
+    adjuntos: tuple[AssisGoMessageAttachmentRef, ...] = ()
 
     def __post_init__(self) -> None:
         if self.tokens_in < 0 or self.tokens_out < 0:

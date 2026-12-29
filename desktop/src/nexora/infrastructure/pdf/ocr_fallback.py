@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -16,6 +17,48 @@ from nexora.application.ports.ocr_port import OcrExecutionError, OcrWordBox
 
 logger = logging.getLogger(__name__)
 _TESSERACT_ENV_LOCK = threading.Lock()
+
+
+def _windows_no_window_subprocess_kwargs() -> dict[str, Any]:
+    """Configura ejecucion silenciosa sin consola CMD visible para procesos auxiliares OCR en Windows."""
+    if sys.platform != "win32":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+    startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        "startupinfo": startupinfo,
+    }
+
+
+@contextlib.contextmanager
+def _silent_pytesseract_subprocess(pytesseract_mod: Any) -> Iterator[None]:
+    """Inyecta CREATE_NO_WINDOW + SW_HIDE en `pytesseract.pytesseract.subprocess_args` en Windows."""
+    if sys.platform != "win32":
+        yield
+        return
+    inner = getattr(pytesseract_mod, "pytesseract", None)
+    orig_fn = getattr(inner, "subprocess_args", None)
+    if inner is None or not callable(orig_fn):
+        yield
+        return
+
+    def _patched_subprocess_args(include_stdout: bool = True) -> dict[str, Any]:
+        kwargs = dict(orig_fn(include_stdout=include_stdout))
+        no_win = _windows_no_window_subprocess_kwargs()
+        kwargs["creationflags"] = int(kwargs.get("creationflags", 0)) | int(
+            no_win.get("creationflags", 0)
+        )
+        if kwargs.get("startupinfo") is None and "startupinfo" in no_win:
+            kwargs["startupinfo"] = no_win["startupinfo"]
+        return kwargs
+
+    inner.subprocess_args = _patched_subprocess_args
+    try:
+        yield
+    finally:
+        inner.subprocess_args = orig_fn
 
 
 @contextlib.contextmanager
@@ -179,17 +222,39 @@ class PyTesseractOcrAdapter:
         return self.resolve_tesseract_executable() is not None
 
     def get_available_languages(self) -> list[str]:
-        """Retorna los idiomas disponibles en Tesseract (sin lanzar excepciones no controladas)."""
-        pytesseract, _exe, tessdata_dir = self._configure_pytesseract()
+        """Retorna los idiomas disponibles en Tesseract sin abrir consola CMD en Windows."""
+        _pytesseract, exe, tessdata_dir = self._configure_pytesseract()
         try:
             with _tessdata_env(tessdata_dir):
-                langs = list(pytesseract.get_languages(config=""))
+                proc = subprocess.run(
+                    [str(exe), "--list-langs"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    check=False,
+                    **_windows_no_window_subprocess_kwargs(),
+                )
         except Exception as exc:
             raise OcrExecutionError(
                 f"Error al consultar idiomas instalados en Tesseract: {exc}",
                 code="OCR_EXECUTION_ERROR",
             ) from exc
-        return sorted({str(lang).strip() for lang in langs if str(lang).strip()})
+
+        if proc.returncode not in (0, 1):
+            raise OcrExecutionError(
+                f"Error al consultar idiomas instalados en Tesseract (código {proc.returncode}).",
+                code="OCR_EXECUTION_ERROR",
+            )
+
+        raw_out = (proc.stdout or b"").decode("utf-8", errors="replace")
+        langs: list[str] = []
+        for raw_line in raw_out.splitlines():
+            line = raw_line.strip()
+            if not line or line.lower().startswith("list of available languages"):
+                continue
+            if ":" in line or " " in line:
+                continue
+            langs.append(line)
+        return sorted(set(langs))
 
     def select_language(self) -> str:
         """Selecciona el idioma preferido ('spa') con fallback controlado a 'eng' u otro idioma valido."""
@@ -275,7 +340,7 @@ class PyTesseractOcrAdapter:
 
         prepared_image = _preprocess_for_ocr(raw_image)
         try:
-            with _tessdata_env(tessdata_dir):
+            with _tessdata_env(tessdata_dir), _silent_pytesseract_subprocess(pytesseract):
                 data = pytesseract.image_to_data(
                     prepared_image,
                     lang=lang,
@@ -361,7 +426,7 @@ class PyTesseractOcrAdapter:
 
         prepared_image = _preprocess_for_ocr(raw_image)
         try:
-            with _tessdata_env(tessdata_dir):
+            with _tessdata_env(tessdata_dir), _silent_pytesseract_subprocess(pytesseract):
                 return str(
                     pytesseract.image_to_string(prepared_image, lang=lang, config="--psm 6")
                 ).strip()
@@ -388,7 +453,7 @@ class PyTesseractOcrAdapter:
         try:
             with Image.open(image_path) as img:
                 prepared = _preprocess_for_ocr(img)
-                with _tessdata_env(tessdata_dir):
+                with _tessdata_env(tessdata_dir), _silent_pytesseract_subprocess(pytesseract):
                     return str(
                         pytesseract.image_to_string(prepared, lang=lang, config="--psm 6")
                     ).strip()
