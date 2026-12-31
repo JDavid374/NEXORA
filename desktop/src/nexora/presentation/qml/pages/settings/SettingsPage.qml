@@ -14,6 +14,16 @@ ScrollView {
     property string pendingDeleteApiKeyProviderId: ""
     property string pendingDeleteApiKeyProviderLabel: ""
 
+    Component.onCompleted: settingsVm.refreshStorageUsage()
+
+    function storageCategoryColor(key) {
+        if (key === "ai_models") return Theme.primary
+        if (key === "attachments") return Theme.info
+        if (key === "backups") return Theme.success
+        if (key === "cache") return Theme.warning
+        return Theme.textSecondary
+    }
+
     ColumnLayout {
         width: page.availableWidth
         spacing: Theme.spaceMd
@@ -1269,6 +1279,314 @@ ScrollView {
                 }
             }
 
+            // Gestión e información de almacenamiento real (v1.4.6)
+            NexoraCard {
+                objectName: "settingsStorageCard"
+                Layout.fillWidth: true
+                title: "Gestión e información de almacenamiento"
+                subtitle: "Consulta el espacio real ocupado por NEXORA por categoría y el espacio disponible en disco"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 74
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.border
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 2
+
+                            Text {
+                                text: "Espacio usado por NEXORA"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 11
+                                color: Theme.textSecondary
+                            }
+                            Text {
+                                objectName: "storageTotalLabelText"
+                                text: settingsVm.storageLoading && !settingsVm.storageLoaded
+                                      ? "Calculando..."
+                                      : settingsVm.storageTotalLabel
+                                font.family: Theme.fontDisplay
+                                font.pixelSize: 18
+                                font.weight: Font.Bold
+                                color: Theme.textPrimary
+                            }
+                            Text {
+                                text: settingsVm.storageLoaded
+                                      ? (settingsVm.storageTotalFiles + " archivo(s) contabilizados sin duplicados")
+                                      : "Analizando almacenamiento local en segundo plano..."
+                                font.family: Theme.fontBody
+                                font.pixelSize: 10
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 74
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.border
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 2
+
+                            Text {
+                                text: "Espacio disponible en disco"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 11
+                                color: Theme.textSecondary
+                            }
+                            Text {
+                                objectName: "storageAvailableLabelText"
+                                text: settingsVm.storageLoading && !settingsVm.storageLoaded
+                                      ? "Calculando..."
+                                      : settingsVm.storageAvailableLabel
+                                font.family: Theme.fontDisplay
+                                font.pixelSize: 18
+                                font.weight: Font.Bold
+                                color: Theme.success
+                            }
+                            Text {
+                                text: settingsVm.storageLoaded
+                                      ? ("Capacidad total del volumen: " + settingsVm.storageDiskTotalLabel)
+                                      : "Consultando disponibilidad del volumen..."
+                                font.family: Theme.fontBody
+                                font.pixelSize: 10
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                // Barra visual proporcional de distribución por categoría
+                Rectangle {
+                    objectName: "storageDistributionBar"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    implicitHeight: 10
+                    radius: 5
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.border
+                    clip: true
+
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        spacing: 1
+
+                        Repeater {
+                            model: settingsVm.storageCategories
+                            delegate: Rectangle {
+                                required property var modelData
+                                height: parent.height
+                                width: {
+                                    if (settingsVm.storageTotalBytes <= 0 || modelData.sizeBytes <= 0)
+                                        return 0
+                                    var pct = modelData.sizeBytes / settingsVm.storageTotalBytes
+                                    return Math.max(3, Math.floor((parent.width - 6) * pct))
+                                }
+                                radius: 3
+                                color: page.storageCategoryColor(modelData.key)
+                            }
+                        }
+                    }
+                }
+
+                // Desglose detallado por categoría
+                ColumnLayout {
+                    objectName: "storageCategoriesList"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: 8
+
+                    Repeater {
+                        model: settingsVm.storageCategories
+                        delegate: Rectangle {
+                            required property var modelData
+                            objectName: "storageCategoryRow_" + modelData.key
+                            Layout.fillWidth: true
+                            implicitHeight: catRowCol.implicitHeight + 16
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: Theme.border
+
+                            ColumnLayout {
+                                id: catRowCol
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Rectangle {
+                                        width: 10
+                                        height: 10
+                                        radius: 5
+                                        color: page.storageCategoryColor(modelData.key)
+                                    }
+
+                                    Text {
+                                        text: modelData.label
+                                        font.family: Theme.fontBody
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: Theme.textPrimary
+                                    }
+
+                                    NexoraBadge {
+                                        visible: modelData.inaccessibleCount > 0
+                                        text: modelData.inaccessibleCount + " inaccesible(s)"
+                                        tone: Theme.warning
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: modelData.sizeLabel
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: Theme.textPrimary
+                                    }
+
+                                    Text {
+                                        text: "(" + Number(modelData.sharePercent).toFixed(1) + "%)"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: Theme.textSecondary
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Text {
+                                        text: modelData.description
+                                        font.family: Theme.fontBody
+                                        font.pixelSize: 11
+                                        color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Text {
+                                        text: !modelData.exists
+                                              ? "Sin archivos todavía"
+                                              : (modelData.fileCount + " archivo(s)")
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        color: Theme.textSecondary
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 5
+                                    radius: 3
+                                    color: Theme.background
+                                    clip: true
+
+                                    Rectangle {
+                                        height: parent.height
+                                        width: parent.width * Math.min(1.0, Math.max(0.0, Number(modelData.sharePercent) / 100.0))
+                                        radius: 3
+                                        color: page.storageCategoryColor(modelData.key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Aviso de elementos inaccesibles o advertencias de lectura
+                Rectangle {
+                    objectName: "storageWarningsBanner"
+                    visible: settingsVm.storageInaccessibleEntries > 0 || settingsVm.storageWarnings.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: warnCol.implicitHeight + 16
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.warning
+
+                    ColumnLayout {
+                        id: warnCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 4
+
+                        Text {
+                            text: "Algunos elementos no pudieron leerse durante el análisis (" + settingsVm.storageInaccessibleEntries + ")"
+                            font.family: Theme.fontBody
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: Theme.warning
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: settingsVm.storageWarnings.length > 0 ? settingsVm.storageWarnings[0] : ""
+                            visible: text.length > 0
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: 10
+
+                    NexoraButton {
+                        objectName: "storageRefreshButton"
+                        text: settingsVm.storageLoading ? "Actualizando..." : "Actualizar cálculo"
+                        variant: "secondary"
+                        enabled: !settingsVm.storageLoading && !settingsVm.storageCleaning
+                        onClicked: settingsVm.refreshStorageUsage()
+                    }
+
+                    NexoraButton {
+                        objectName: "storageClearCacheButton"
+                        text: settingsVm.storageCleaning
+                              ? "Limpiando caché..."
+                              : (settingsVm.storageCleanableCacheBytes > 0
+                                 ? "Limpiar caché temporal (" + settingsVm.storageCleanableCacheLabel + ")"
+                                 : "Caché temporal vacía")
+                        variant: "secondary"
+                        enabled: !settingsVm.storageLoading
+                                 && !settingsVm.storageCleaning
+                                 && settingsVm.storageCleanableCacheBytes > 0
+                        onClicked: confirmClearCachePopup.open()
+                    }
+                }
+            }
+
             // Datos locales y respaldo SQLite WAL
             NexoraCard {
                 objectName: "tutorialSettingsBackup"
@@ -1575,6 +1893,70 @@ ScrollView {
                         var pid = page.pendingDeleteApiKeyProviderId
                         confirmDeleteApiKeyPopup.close()
                         intelligenceVm.deleteCloudApiKey(pid)
+                    }
+                }
+            }
+        }
+    }
+
+    NexoraPopup {
+        id: confirmClearCachePopup
+        objectName: "confirmClearCachePopup"
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        anchors.centerIn: Overlay.overlay
+        width: 450
+        padding: 24
+
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            color: Theme.surfaceElevated
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Confirmar limpieza de caché temporal"
+                font.family: Theme.fontDisplay
+                font.pixelSize: 16
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Se eliminarán únicamente archivos temporales regenerables (instaladores descargados y exportaciones temporales: "
+                      + settingsVm.storageCleanableCacheLabel + ", "
+                      + settingsVm.storageCleanableCacheFiles + " archivo(s)).\n\n"
+                      + "Tu base de datos, horarios, tareas, adjuntos, modelos de IA, respaldos y credenciales no serán modificados."
+                font.family: Theme.fontBody
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                NexoraButton {
+                    text: "Cancelar"
+                    variant: "secondary"
+                    onClicked: confirmClearCachePopup.close()
+                }
+                NexoraButton {
+                    text: "Limpiar caché"
+                    variant: "danger"
+                    enabled: !settingsVm.storageCleaning
+                    onClicked: {
+                        confirmClearCachePopup.close()
+                        settingsVm.clearSafeCache()
                     }
                 }
             }

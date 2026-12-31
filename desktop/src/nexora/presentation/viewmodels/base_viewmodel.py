@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -97,10 +98,30 @@ class WorkerPool:
                 on_done_internal=self._on_worker_completed,
                 **kwargs,
             )
-            if on_success is not None:
-                worker.signals.finished.connect(on_success)
-            if on_error is not None:
-                worker.signals.error.connect(on_error)
+
+            def _cleanup_signals() -> None:
+                with contextlib.suppress(RuntimeError, TypeError):
+                    worker.signals.finished.disconnect()
+                with contextlib.suppress(RuntimeError, TypeError):
+                    worker.signals.error.disconnect()
+                worker.signals.deleteLater()
+
+            def _handle_finished(result: Any) -> None:
+                try:
+                    if on_success is not None:
+                        on_success(result)
+                finally:
+                    _cleanup_signals()
+
+            def _handle_error(err: str) -> None:
+                try:
+                    if on_error is not None:
+                        on_error(err)
+                finally:
+                    _cleanup_signals()
+
+            worker.signals.finished.connect(_handle_finished)
+            worker.signals.error.connect(_handle_error)
             self._active_workers.add(worker)
 
         self._pool.start(worker)

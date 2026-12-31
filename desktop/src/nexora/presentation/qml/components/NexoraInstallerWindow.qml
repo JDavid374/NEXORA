@@ -36,11 +36,9 @@ Window {
     readonly property color btnSecondaryBg: isDark ? "#1E2D45" : "#E8EEF8"
     readonly property color btnSecondaryHover: isDark ? "#283B59" : "#D9E4F5"
 
-    readonly property bool showProgressBar: !installerBridge.done && (
-                                                installerBridge.mode === "update"
-                                                || installerBridge.busy
-                                                || installerBridge.errorText.length > 0
-                                            )
+    readonly property bool showProgressBar: !installerBridge.done
+                                            && installerBridge.errorText.length === 0
+                                            && (installerBridge.mode === "update" || installerBridge.busy)
 
     property int slideIndex: 0
     property int prevSlideIndex: -1
@@ -369,6 +367,8 @@ Window {
             }
 
             Text {
+                objectName: "installerStatusText"
+                visible: !(installerBridge.done || installerBridge.errorText.length > 0)
                 text: installerBridge.statusText
                 font.family: "Inter"
                 font.pixelSize: 13
@@ -477,7 +477,7 @@ Window {
                     text: installerBridge.errorText.length > 0
                           ? installerBridge.errorText
                           : (installerBridge.mode === "update"
-                             ? "Actualización lista. Tus datos y credenciales se conservaron intactos."
+                             ? "Actualización lista. Tus datos y credenciales se conservaron intactos. Pulsa «Cerrar» para abrir NEXORA."
                              : installerBridge.statusText)
                     font.family: "Inter"
                     font.pixelSize: 11

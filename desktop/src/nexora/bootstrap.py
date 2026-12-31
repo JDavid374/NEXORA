@@ -74,6 +74,10 @@ from nexora.application.use_cases.planner.save_schedule_version import SaveSched
 from nexora.application.use_cases.planner.validate_historical_match import (
     ValidateHistoricalMatchUseCase,
 )
+from nexora.application.use_cases.settings.storage_management import (
+    ClearSafeCacheUseCase,
+    GetStorageSummaryUseCase,
+)
 from nexora.application.use_cases.sync.export_ics_calendar import ExportIcsCalendarUseCase
 from nexora.application.use_cases.sync.manage_ics_subscriptions import (
     ManageIcsSubscriptionsUseCase,
@@ -134,6 +138,7 @@ from nexora.infrastructure.security.keyring_store import (
     KeyringCredentialStore,
 )
 from nexora.infrastructure.sync.ics_feed_fetcher import HttpxIcsFeedFetcher
+from nexora.infrastructure.system.storage_inspector import LocalStorageInspector
 from nexora.infrastructure.tasks.activity_document_extractor import (
     OfflineActivityDocumentExtractor,
 )
@@ -266,6 +271,10 @@ class AppContainer:
             timeout_ms=worker_timeout_ms,
             grace_ms=worker_grace_ms,
         )
+        qt_app = QCoreApplication.instance()
+        if qt_app is not None:
+            qt_app.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
         config_saved = True
         try:
@@ -637,6 +646,10 @@ def build_app_container(
             c.assisgo_vm.refreshAll()
         return manifest
 
+    storage_inspector = LocalStorageInspector(paths)
+    get_storage_summary_uc = GetStorageSummaryUseCase(storage_inspector)
+    clear_safe_cache_uc = ClearSafeCacheUseCase(storage_inspector)
+
     settings_vm = SettingsViewModel(
         config=config,
         config_manager=config_manager,
@@ -646,6 +659,8 @@ def build_app_container(
         event_bus=event_bus,
         on_reset_callback=_on_config_reset,
         on_restore_backup_callback=_on_restore_backup,
+        get_storage_summary_uc=get_storage_summary_uc,
+        clear_safe_cache_uc=clear_safe_cache_uc,
     )
 
     ocr_adapter = PyTesseractOcrAdapter()

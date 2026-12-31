@@ -781,7 +781,7 @@ def test_v144_version_coherence_across_code_packaging_and_metadata(tmp_path: Pat
     """Verifica que todas las fuentes de version reportan la version vigente sin contradicciones."""
     _ensure_qapp()
     expected = nexora.__version__
-    assert expected == "1.4.5"
+    assert expected == "1.4.6"
     assert importlib.metadata.version("nexora") == expected
 
     pyproject_txt = (DESKTOP_DIR / "pyproject.toml").read_text(encoding="utf-8")

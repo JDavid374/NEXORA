@@ -430,7 +430,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not app_icon.isNull():
                 root_window.setIcon(app_icon)
             if start_in_background:
-                root_window.hide()
+                if root_window.isVisible():
+                    root_window.hide()
                 logger.info(
                     "NEXORA iniciado silenciosamente en segundo plano (--autostart); disponible en bandeja."
                 )
@@ -474,6 +475,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             def _restore_main_window() -> None:
                 if isinstance(root_window, QWindow) and shiboken6.isValid(root_window):
+                    active_container.shell_vm.set_initial_window_visible(True)
                     reduced = bool(active_container.config.appearance.reduced_motion)
                     if not reduced:
                         root_window.setOpacity(0.0)

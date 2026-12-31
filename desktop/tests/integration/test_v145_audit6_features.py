@@ -737,9 +737,9 @@ def test_v145_updater_visual_stages_transitions_and_error_handling(
 
 
 def test_v145_version_and_bundled_migrations_integrity() -> None:
-    """Comprueba coherencia de version 1.4.5 y que todas las 18 migraciones existen en el grafo."""
-    assert nexora.__version__ == "1.4.5"
-    assert importlib.metadata.version("nexora") == "1.4.5"
+    """Comprueba coherencia de version vigente y que todas las 18 migraciones existen en el grafo."""
+    assert nexora.__version__ == "1.4.6"
+    assert importlib.metadata.version("nexora") == "1.4.6"
     versions = sorted(p.name for p in (MIGRATIONS_SRC_DIR / "versions").glob("*.py"))
     assert len(versions) == 18
     assert versions[0].startswith("20261206_0001")

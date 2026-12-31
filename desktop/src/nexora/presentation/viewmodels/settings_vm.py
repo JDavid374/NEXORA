@@ -14,6 +14,11 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from nexora import __version__
 from nexora.application.services.event_bus import DomainEvent, EventBus
+from nexora.application.use_cases.settings.storage_management import (
+    ClearSafeCacheUseCase,
+    GetStorageSummaryUseCase,
+)
+from nexora.domain.entities.storage import CacheCleanupResult, StorageSummary
 from nexora.domain.enums.domain_enums import NotificationLevel
 from nexora.infrastructure.configuration.manager import ConfigManager
 from nexora.infrastructure.configuration.paths import AppPaths
@@ -24,6 +29,7 @@ from nexora.infrastructure.persistence.database.backup_archive import (
     create_integral_backup_zip,
     restore_integral_backup_zip,
 )
+from nexora.infrastructure.system.storage_inspector import LocalStorageInspector
 from nexora.infrastructure.system.windows_autostart import set_windows_autostart
 from nexora.infrastructure.updates.github_updater import (
     GitHubReleasesUpdater,
@@ -39,6 +45,7 @@ class SettingsViewModel(BaseViewModel):
     settingsChanged = Signal()
     updatesStateChanged = Signal()
     updateDialogRequested = Signal()
+    storageChanged = Signal()
 
     def __init__(
         self,
@@ -50,6 +57,8 @@ class SettingsViewModel(BaseViewModel):
         event_bus: EventBus | None = None,
         on_reset_callback: Callable[[NexoraConfig], None] | None = None,
         on_restore_backup_callback: Callable[[Path], dict[str, Any]] | None = None,
+        get_storage_summary_uc: GetStorageSummaryUseCase | None = None,
+        clear_safe_cache_uc: ClearSafeCacheUseCase | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(worker_pool=worker_pool, parent=parent)
@@ -60,6 +69,43 @@ class SettingsViewModel(BaseViewModel):
         self._event_bus = event_bus
         self._on_reset_callback = on_reset_callback
         self._on_restore_backup_callback = on_restore_backup_callback
+        if get_storage_summary_uc is None or clear_safe_cache_uc is None:
+            default_inspector = LocalStorageInspector(paths)
+            self._get_storage_summary_uc = (
+                get_storage_summary_uc
+                if get_storage_summary_uc is not None
+                else GetStorageSummaryUseCase(default_inspector)
+            )
+            self._clear_safe_cache_uc = (
+                clear_safe_cache_uc
+                if clear_safe_cache_uc is not None
+                else ClearSafeCacheUseCase(default_inspector)
+            )
+        else:
+            self._get_storage_summary_uc = get_storage_summary_uc
+            self._clear_safe_cache_uc = clear_safe_cache_uc
+
+        self._storage_loading = False
+        self._storage_cleaning = False
+        self._storage_loaded = False
+        self._shutting_down = False
+        self._storage_view: dict[str, Any] = {
+            "categories": [],
+            "totalBytes": 0,
+            "totalLabel": "0 B",
+            "totalFiles": 0,
+            "diskTotalBytes": 0,
+            "diskTotalLabel": "0 B",
+            "diskAvailableBytes": 0,
+            "diskAvailableLabel": "0 B",
+            "diskPath": str(paths.data_dir),
+            "nexoraDiskSharePercent": 0.0,
+            "inaccessibleEntries": 0,
+            "warnings": [],
+            "cleanableCacheBytes": 0,
+            "cleanableCacheFiles": 0,
+            "cleanableCacheLabel": "0 B",
+        }
         self._updater = GitHubReleasesUpdater()
         self._checking_updates = False
         self._downloading_update = False
@@ -91,6 +137,7 @@ class SettingsViewModel(BaseViewModel):
 
     def stop_background_tasks(self) -> None:
         """Detiene el temporizador periodico de actualizaciones antes del cierre del contenedor."""
+        self._shutting_down = True
         self._periodic_update_timer.stop()
         with contextlib.suppress(RuntimeError, TypeError):
             self._periodic_update_timer.timeout.disconnect(self.runPeriodicUpdateCheckIfDue)
@@ -100,6 +147,8 @@ class SettingsViewModel(BaseViewModel):
                 self._updater_proc_timer.timeout.disconnect(self._poll_spawned_updater)
             self._updater_proc_timer = None
         self._spawned_updater_proc = None
+        self._on_reset_callback = None
+        self._on_restore_backup_callback = None
 
     def _emit_daily_load_updated(self) -> None:
         self.settingsChanged.emit()
@@ -357,6 +406,8 @@ class SettingsViewModel(BaseViewModel):
                 f"'{res.archive_path.name}'{ext_note}",
                 NotificationLevel.SUCCESS,
             )
+            if self._storage_loaded:
+                self.refreshStorageUsage()
 
         def _on_err(err: str) -> None:
             self._set_busy(False)
@@ -888,3 +939,158 @@ class SettingsViewModel(BaseViewModel):
             "Se restauraron los valores predeterminados y se guardó respaldo.",
             NotificationLevel.WARNING,
         )
+
+    # --- Gestion e informacion de almacenamiento real (v1.4.6) ---
+
+    @Property(bool, notify=storageChanged)
+    def storageLoading(self) -> bool:
+        return self._storage_loading
+
+    @Property(bool, notify=storageChanged)
+    def storageCleaning(self) -> bool:
+        return self._storage_cleaning
+
+    @Property(bool, notify=storageChanged)
+    def storageLoaded(self) -> bool:
+        return self._storage_loaded
+
+    @Property(list, notify=storageChanged)
+    def storageCategories(self) -> list[dict[str, Any]]:
+        return list(self._storage_view.get("categories", []))
+
+    @Property(float, notify=storageChanged)
+    def storageTotalBytes(self) -> float:
+        return float(self._storage_view.get("totalBytes", 0))
+
+    @Property(str, notify=storageChanged)
+    def storageTotalLabel(self) -> str:
+        return str(self._storage_view.get("totalLabel", "0 B"))
+
+    @Property(int, notify=storageChanged)
+    def storageTotalFiles(self) -> int:
+        return int(self._storage_view.get("totalFiles", 0))
+
+    @Property(float, notify=storageChanged)
+    def storageAvailableBytes(self) -> float:
+        return float(self._storage_view.get("diskAvailableBytes", 0))
+
+    @Property(str, notify=storageChanged)
+    def storageAvailableLabel(self) -> str:
+        return str(self._storage_view.get("diskAvailableLabel", "0 B"))
+
+    @Property(str, notify=storageChanged)
+    def storageDiskTotalLabel(self) -> str:
+        return str(self._storage_view.get("diskTotalLabel", "0 B"))
+
+    @Property(str, notify=storageChanged)
+    def storageDiskPath(self) -> str:
+        return str(self._storage_view.get("diskPath", ""))
+
+    @Property(float, notify=storageChanged)
+    def storageNexoraDiskSharePercent(self) -> float:
+        return float(self._storage_view.get("nexoraDiskSharePercent", 0.0))
+
+    @Property(int, notify=storageChanged)
+    def storageInaccessibleEntries(self) -> int:
+        return int(self._storage_view.get("inaccessibleEntries", 0))
+
+    @Property(list, notify=storageChanged)
+    def storageWarnings(self) -> list[str]:
+        return list(self._storage_view.get("warnings", []))
+
+    @Property(float, notify=storageChanged)
+    def storageCleanableCacheBytes(self) -> float:
+        return float(self._storage_view.get("cleanableCacheBytes", 0))
+
+    @Property(int, notify=storageChanged)
+    def storageCleanableCacheFiles(self) -> int:
+        return int(self._storage_view.get("cleanableCacheFiles", 0))
+
+    @Property(str, notify=storageChanged)
+    def storageCleanableCacheLabel(self) -> str:
+        return str(self._storage_view.get("cleanableCacheLabel", "0 B"))
+
+    @Slot()
+    def refreshStorageUsage(self) -> None:
+        """Calcula en segundo plano el almacenamiento real de NEXORA sin bloquear la UI."""
+        if self._storage_loading or self._shutting_down or self._worker_pool.is_shutting_down:
+            return
+        self._storage_loading = True
+        self.storageChanged.emit()
+
+        def _work() -> StorageSummary:
+            return self._get_storage_summary_uc.execute()
+
+        def _on_ok(summary: StorageSummary) -> None:
+            if self._shutting_down:
+                return
+            self._storage_loading = False
+            self._storage_loaded = True
+            self._storage_view = summary.to_view_dict()
+            self.storageChanged.emit()
+
+        def _on_err(err: str) -> None:
+            if self._shutting_down:
+                return
+            self._storage_loading = False
+            warnings = list(self._storage_view.get("warnings", []))
+            warnings.append(f"No se pudo completar el cálculo de almacenamiento: {err}")
+            self._storage_view = {**self._storage_view, "warnings": warnings}
+            self.storageChanged.emit()
+            self._notifier.notify(
+                "Error al consultar almacenamiento",
+                err,
+                NotificationLevel.WARNING,
+            )
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
+
+    @Slot()
+    def clearSafeCache(self) -> None:
+        """Limpia únicamente caché temporal regenerable tras confirmación explícita del usuario."""
+        if self._storage_cleaning or self._storage_loading:
+            return
+        self._storage_cleaning = True
+        self.storageChanged.emit()
+
+        def _work() -> CacheCleanupResult:
+            return self._clear_safe_cache_uc.execute()
+
+        def _on_ok(result: CacheCleanupResult) -> None:
+            self._storage_cleaning = False
+            self.storageChanged.emit()
+            if result.removed_files > 0:
+                msg = (
+                    f"Se liberaron {result.freed_label} ({result.removed_files} archivo(s) temporal(es))."
+                )
+                if result.failed_entries > 0:
+                    msg += f" {result.failed_entries} elemento(s) no pudieron eliminarse por estar en uso."
+                self._notifier.notify(
+                    "Caché temporal limpiada",
+                    msg,
+                    NotificationLevel.SUCCESS if result.failed_entries == 0 else NotificationLevel.WARNING,
+                )
+            elif result.failed_entries > 0:
+                self._notifier.notify(
+                    "Caché parcialmente en uso",
+                    f"{result.failed_entries} elemento(s) temporal(es) no pudieron eliminarse.",
+                    NotificationLevel.WARNING,
+                )
+            else:
+                self._notifier.notify(
+                    "Caché ya limpia",
+                    "No se encontraron archivos temporales pendientes por limpiar.",
+                    NotificationLevel.INFO,
+                )
+            self.refreshStorageUsage()
+
+        def _on_err(err: str) -> None:
+            self._storage_cleaning = False
+            self.storageChanged.emit()
+            self._notifier.notify(
+                "No se pudo limpiar la caché temporal",
+                err,
+                NotificationLevel.ERROR,
+            )
+
+        self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)

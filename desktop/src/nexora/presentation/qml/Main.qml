@@ -100,11 +100,17 @@ Window {
         } else if (!appShell.windowMaximized) {
             centerOnMonitor()
         }
-        if (appShell.windowMaximized) {
+        if (appShell.initialWindowVisible && appShell.windowMaximized) {
             visibility = Window.Maximized
         }
         _geometryReady = true
         loadModule(appRouter.currentModule)
+    }
+
+    onVisibleChanged: {
+        if (rootWindow.visible && rootWindow._pendingTutorialModule.length > 0 && !tutorialOverlay.active) {
+            tutorialTriggerTimer.restart()
+        }
     }
 
     onVisibilityChanged: function(vis) {
@@ -206,7 +212,7 @@ Window {
             var pending = rootWindow._pendingTutorialModule
             if (pending.length === 0)
                 return
-            if (appShell.loadingVisible || exitDialog.isOpen)
+            if (!rootWindow.visible || appShell.loadingVisible || exitDialog.isOpen)
                 return
             if (!rootWindow.isTutorialValidForCurrentModule(pending))
                 return
