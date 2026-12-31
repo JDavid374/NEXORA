@@ -778,22 +778,23 @@ def test_obs05_updater_stays_open_and_relaunches_once_on_close_or_x_never_on_err
 
 
 def test_v144_version_coherence_across_code_packaging_and_metadata(tmp_path: Path) -> None:
-    """Verifica que todas las fuentes de version reportan 1.4.4 sin contradicciones."""
+    """Verifica que todas las fuentes de version reportan la version vigente sin contradicciones."""
     _ensure_qapp()
-    assert nexora.__version__ == "1.4.4"
-    assert importlib.metadata.version("nexora") == "1.4.4"
+    expected = nexora.__version__
+    assert expected == "1.4.5"
+    assert importlib.metadata.version("nexora") == expected
 
     pyproject_txt = (DESKTOP_DIR / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "1.4.4"' in pyproject_txt
+    assert f'version = "{expected}"' in pyproject_txt
 
     iss_txt = (PACKAGING_DIR / "NEXORA_Setup.iss").read_text(encoding="utf-8")
-    assert '#define MyAppVersion "1.4.4"' in iss_txt
+    assert f'#define MyAppVersion "{expected}"' in iss_txt
     assert "VersionInfoVersion={#MyAppVersion}.0" in iss_txt
 
     ps1_txt = (PACKAGING_DIR / "build_windows.ps1").read_text(encoding="utf-8")
-    assert '[string]$Version = "1.4.4"' in ps1_txt
+    assert f'[string]$Version = "{expected}"' in ps1_txt
 
-    # Comprobar que TasksShellPage.qml ya no tiene versiones fijas y que los ViewModels reportan 1.4.4
+    # Comprobar que TasksShellPage.qml ya no tiene versiones fijas y que los ViewModels reportan la version vigente
     tasks_qml = (
         DESKTOP_DIR / "src" / "nexora" / "presentation" / "qml" / "pages" / "tasks" / "TasksShellPage.qml"
     ).read_text(encoding="utf-8")
@@ -804,7 +805,7 @@ def test_v144_version_coherence_across_code_packaging_and_metadata(tmp_path: Pat
         data_dir_override=tmp_path / "data",
     )
     try:
-        assert container.shell_vm.appVersion == "1.4.4"
-        assert container.settings_vm.appVersion == "1.4.4"
+        assert container.shell_vm.appVersion == expected
+        assert container.settings_vm.appVersion == expected
     finally:
         container.shutdown()

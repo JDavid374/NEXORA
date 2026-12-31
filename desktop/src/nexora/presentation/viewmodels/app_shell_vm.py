@@ -74,6 +74,7 @@ class AppShellViewModel(BaseViewModel):
         self._loading_message = ""
         self._loading_progress = -1
         self._tray_available = False
+        self._initial_window_visible = True
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -255,6 +256,16 @@ class AppShellViewModel(BaseViewModel):
         self._loading_message = ""
         self._loading_progress = -1
         self.loadingStateChanged.emit()
+
+    @Property(bool, notify=windowStateChanged)
+    def initialWindowVisible(self) -> bool:
+        return self._initial_window_visible
+
+    def set_initial_window_visible(self, visible: bool) -> None:
+        val = bool(visible)
+        if self._initial_window_visible != val:
+            self._initial_window_visible = val
+            self.windowStateChanged.emit()
 
     @Property(bool, notify=trayStateChanged)
     def trayAvailable(self) -> bool:

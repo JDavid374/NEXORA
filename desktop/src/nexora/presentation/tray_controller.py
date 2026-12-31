@@ -82,13 +82,25 @@ class SystemTrayController(QObject):
         ):
             self.restoreRequested.emit()
 
-    def show_desktop_notification(self, title: str, message: str, *, duration_ms: int = 6000) -> bool:
+    def show_desktop_notification(
+        self,
+        title: str,
+        message: str,
+        *,
+        duration_ms: int = 6000,
+        is_error: bool = False,
+    ) -> bool:
         if self._tray is None or not self._tray.isVisible():
             return False
+        icon = (
+            QSystemTrayIcon.MessageIcon.Warning
+            if is_error
+            else QSystemTrayIcon.MessageIcon.Information
+        )
         self._tray.showMessage(
             title,
             message,
-            QSystemTrayIcon.MessageIcon.Information,
+            icon,
             max(2000, int(duration_ms)),
         )
         return True

@@ -377,6 +377,117 @@ Window {
                 wrapMode: Text.Wrap
             }
 
+            // Indicador visual de etapas del proceso de actualizacion (v1.4.5)
+            ColumnLayout {
+                objectName: "updaterStagesStepper"
+                visible: installerBridge.mode === "update"
+                Layout.fillWidth: true
+                spacing: 8
+
+                readonly property int activeStepIndex: {
+                    var k = installerBridge.stageKey
+                    if (k === "done") return 3
+                    if (k === "installing" || k === "finalizing") return 1
+                    if (k === "verifying" || k === "closing" || k === "preparing") return 0
+                    return -1
+                }
+
+                Repeater {
+                    model: [
+                        { idx: 0, title: "Verificación y preparación", subtitle: "Integridad SHA-256 y cierre seguro" },
+                        { idx: 1, title: "Instalación de actualización", subtitle: "Actualizando binarios y preservando tus datos" },
+                        { idx: 2, title: "Finalización", subtitle: "Listo para reiniciar NEXORA al pulsar Cerrar" }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        readonly property bool isErr: installerBridge.errorText.length > 0
+                        readonly property bool isCompleted: !isErr && (
+                            installerBridge.done
+                            || parent.activeStepIndex > modelData.idx
+                        )
+                        readonly property bool isCurrent: !isErr && !installerBridge.done && (
+                            parent.activeStepIndex === modelData.idx
+                        )
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Rectangle {
+                            width: 22
+                            height: 22
+                            radius: 11
+                            color: isErr ? win.dangerCol
+                                   : (isCompleted ? "#16A34A" : (isCurrent ? win.accent : "transparent"))
+                            border.width: (isCompleted || isCurrent || isErr) ? 0 : 1.5
+                            border.color: win.borderCol
+                            Behavior on color { ColorAnimation { duration: 200 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: isCompleted ? "✓" : (isErr ? "!" : (modelData.idx + 1))
+                                font.family: "Inter"
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: (isCompleted || isCurrent || isErr) ? "#FFFFFF" : win.textSecondary
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: modelData.title
+                                font.family: "Inter"
+                                font.pixelSize: 12
+                                font.weight: (isCurrent || isCompleted) ? Font.DemiBold : Font.Normal
+                                color: isErr ? win.dangerCol : win.textPrimary
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                text: modelData.subtitle
+                                font.family: "Inter"
+                                font.pixelSize: 10
+                                color: win.textSecondary
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Banner visual claro de resultado final o error (v1.4.5)
+            Rectangle {
+                objectName: "updaterResultBanner"
+                visible: installerBridge.done || installerBridge.errorText.length > 0
+                Layout.fillWidth: true
+                implicitHeight: resultBannerTxt.implicitHeight + 16
+                radius: 8
+                color: installerBridge.errorText.length > 0
+                       ? (win.isDark ? "#33161B" : "#FEE2E2")
+                       : (win.isDark ? "#112D21" : "#DCFCE7")
+                border.width: 1
+                border.color: installerBridge.errorText.length > 0 ? win.dangerCol : "#16A34A"
+
+                Text {
+                    id: resultBannerTxt
+                    objectName: "updaterResultBannerText"
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    text: installerBridge.errorText.length > 0
+                          ? installerBridge.errorText
+                          : (installerBridge.mode === "update"
+                             ? "Actualización lista. Tus datos y credenciales se conservaron intactos."
+                             : installerBridge.statusText)
+                    font.family: "Inter"
+                    font.pixelSize: 11
+                    color: installerBridge.errorText.length > 0
+                           ? (win.isDark ? "#FCA5A5" : "#991B1B")
+                           : (win.isDark ? "#86EFAC" : "#166534")
+                    wrapMode: Text.Wrap
+                }
+            }
+
             // Opciones de instalacion (accesos directos en Escritorio y Menu Inicio)
             ColumnLayout {
                 visible: installerBridge.mode === "install" && !installerBridge.done

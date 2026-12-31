@@ -356,7 +356,7 @@ def test_uninstaller_default_preservation_verification_and_missing_unins000(
     )
     bridge._inventory = inv
     monkeypatch.setattr(bridge, "_is_nexora_running", lambda: False)
-    bridge._workerState.connect(lambda p, s, b, d, e: events.append((p, s, b, d, e)))
+    bridge._workerState.connect(lambda p, s, b, d, e, *_rest: events.append((p, s, b, d, e)))
     bridge._execute_uninstall(False, False, False)
     QCoreApplication.processEvents()
     assert events, "Debe emitir estado de error"

@@ -64,6 +64,8 @@ class SettingsViewModel(BaseViewModel):
         self._checking_updates = False
         self._downloading_update = False
         self._preparing_installer = False
+        self._update_stage = "idle"
+        self._update_error_message = ""
         self._update_download_progress = 0
         self._latest_release: ReleaseInfo | None = None
         self._update_available = False
@@ -522,6 +524,26 @@ class SettingsViewModel(BaseViewModel):
             return "Iniciando instalador..."
         return "Actualizar ahora"
 
+    @Property(str, notify=updatesStateChanged)
+    def updateStage(self) -> str:
+        return self._update_stage
+
+    @Property(str, notify=updatesStateChanged)
+    def updateStageLabel(self) -> str:
+        if self._update_stage == "downloading":
+            return f"Descargando nueva versión ({self._update_download_progress}%)..."
+        if self._update_stage == "verifying":
+            return "Verificando integridad de seguridad (SHA-256)..."
+        if self._update_stage == "preparing":
+            return "Integridad verificada. Iniciando el instalador de NEXORA..."
+        if self._update_stage == "error":
+            return self._update_error_message or "No se pudo completar la actualización."
+        return ""
+
+    @Property(str, notify=updatesStateChanged)
+    def updateErrorMessage(self) -> str:
+        return self._update_error_message
+
     @Property(int, notify=updatesStateChanged)
     def updateDownloadProgress(self) -> int:
         return self._update_download_progress
@@ -547,14 +569,19 @@ class SettingsViewModel(BaseViewModel):
         self._config_manager.save(self._config)
         self.settingsChanged.emit()
 
-    def apply_startup_update_result(self, result: UpdateCheckResult) -> None:
+    def apply_startup_update_result(
+        self,
+        result: UpdateCheckResult,
+        *,
+        open_dialog: bool = True,
+    ) -> None:
         """Aplica el resultado de la comprobacion obligatoria de inicio sin alterar `last_check_utc` periodico."""
         if not result.checked or self._checking_updates or self._downloading_update or self._preparing_installer:
             return
         self._latest_release = result.latest_release
         self._update_available = bool(result.update_available and result.latest_release is not None)
         self.updatesStateChanged.emit()
-        if self._update_available:
+        if self._update_available and open_dialog:
             self.updateDialogRequested.emit()
 
     @Slot(result=bool)
@@ -670,16 +697,26 @@ class SettingsViewModel(BaseViewModel):
         if self._updater_proc_timer is not None:
             self._updater_proc_timer.stop()
         self._spawned_updater_proc = None
-        if self._preparing_installer:
+        if rc != 0:
+            err_msg = (
+                f"El instalador se cerró inesperadamente (código {rc}). Puedes intentarlo de nuevo."
+            )
             self._preparing_installer = False
             self._update_download_progress = 0
+            self._update_stage = "error"
+            self._update_error_message = err_msg
             self.updatesStateChanged.emit()
-        if rc != 0:
             self._notifier.notify(
                 "No se pudo iniciar el actualizador",
-                f"El instalador se cerró inesperadamente (código {rc}). Puedes intentarlo de nuevo.",
+                err_msg,
                 NotificationLevel.ERROR,
             )
+        elif self._preparing_installer:
+            self._preparing_installer = False
+            self._update_download_progress = 0
+            self._update_stage = "idle"
+            self._update_error_message = ""
+            self.updatesStateChanged.emit()
 
     @Slot()
     def downloadAndLaunchUpdater(self) -> None:
@@ -689,6 +726,8 @@ class SettingsViewModel(BaseViewModel):
             return
         self._downloading_update = True
         self._preparing_installer = False
+        self._update_stage = "downloading"
+        self._update_error_message = ""
         self._update_download_progress = 0
         self.updatesStateChanged.emit()
 
@@ -707,6 +746,8 @@ class SettingsViewModel(BaseViewModel):
             installer_path, expected_sha = result
             self._downloading_update = False
             self._preparing_installer = True
+            self._update_stage = "preparing"
+            self._update_error_message = ""
             self._update_download_progress = 100
             self.updatesStateChanged.emit()
             launched = self._spawn_updater_process(
@@ -717,6 +758,10 @@ class SettingsViewModel(BaseViewModel):
             )
             if not launched:
                 self._preparing_installer = False
+                self._update_stage = "error"
+                self._update_error_message = (
+                    "No se pudo iniciar el instalador de NEXORA. Inténtalo de nuevo."
+                )
                 self._update_download_progress = 0
                 self.updatesStateChanged.emit()
             elif self._spawned_updater_proc is not None and hasattr(
@@ -727,6 +772,8 @@ class SettingsViewModel(BaseViewModel):
         def _on_err(err: str) -> None:
             self._downloading_update = False
             self._preparing_installer = False
+            self._update_stage = "error"
+            self._update_error_message = err
             self._update_download_progress = 0
             self.updatesStateChanged.emit()
             self._notifier.notify(
@@ -738,7 +785,10 @@ class SettingsViewModel(BaseViewModel):
         self._worker_pool.submit(_work, on_success=_on_ok, on_error=_on_err)
 
     def _set_dl_progress(self, pct: int) -> None:
-        self._update_download_progress = max(0, min(100, int(pct)))
+        clamped = max(0, min(100, int(pct)))
+        self._update_download_progress = clamped
+        if self._downloading_update:
+            self._update_stage = "verifying" if clamped >= 99 else "downloading"
         self.updatesStateChanged.emit()
 
     def _spawn_updater_process(

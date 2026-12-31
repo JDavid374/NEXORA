@@ -72,7 +72,7 @@ class InstallerBridge(QObject):
 
     stateChanged = Signal()
     finished = Signal(bool, str)
-    _workerState = Signal(int, str, bool, bool, str)
+    _workerState = Signal(int, str, bool, bool, str, str)
 
     def __init__(
         self,
@@ -101,6 +101,7 @@ class InstallerBridge(QObject):
         self._inventory = inspect_uninstall_inventory(self._paths)
         self._progress = 0
         self._status = self._initial_status()
+        self._stage_key = "preparing" if mode == "update" else "idle"
         self._busy = False
         self._done = False
         self._error = ""
@@ -135,7 +136,7 @@ class InstallerBridge(QObject):
             return f"Preparando actualización a la versión {self._target_version or 'más reciente'}..."
         return "Elige los accesos directos que deseas crear y pulsa Instalar para comenzar."
 
-    @Slot(int, str, bool, bool, str)
+    @Slot(int, str, bool, bool, str, str)
     def _apply_worker_state(
         self,
         pct: int,
@@ -143,12 +144,19 @@ class InstallerBridge(QObject):
         busy: bool,
         done: bool,
         error: str,
+        stage_key: str,
     ) -> None:
         self._progress = max(0, min(100, int(pct)))
         self._status = status
         self._busy = bool(busy)
         self._done = bool(done)
         self._error = error
+        if stage_key:
+            self._stage_key = stage_key
+        elif error:
+            self._stage_key = "error"
+        elif done:
+            self._stage_key = "done"
         self.stateChanged.emit()
         if done:
             self.finished.emit(True, "")
@@ -187,6 +195,10 @@ class InstallerBridge(QObject):
     @Property(str, notify=stateChanged)
     def errorText(self) -> str:
         return self._error
+
+    @Property(str, notify=stateChanged)
+    def stageKey(self) -> str:
+        return self._stage_key
 
     @Property(bool, constant=True)
     def hasAiModels(self) -> bool:
@@ -252,8 +264,9 @@ class InstallerBridge(QObject):
         busy: bool = True,
         done: bool = False,
         error: str = "",
+        stage_key: str = "",
     ) -> None:
-        self._workerState.emit(pct, status, busy, done, error)
+        self._workerState.emit(pct, status, busy, done, error, stage_key)
 
     def _is_nexora_running(self) -> bool:
         if sys.platform != "win32":
@@ -371,11 +384,15 @@ class InstallerBridge(QObject):
                 raise FileNotFoundError("No se encontró el paquete de instalación de NEXORA.")
 
             if self._expected_sha256:
-                self._emit_progress(15, "Verificando integridad de seguridad...")
+                self._emit_progress(
+                    15,
+                    "Verificando integridad de seguridad (SHA-256)...",
+                    stage_key="verifying",
+                )
                 verify_file_sha256(self._installer_path, self._expected_sha256)
 
             if self._is_nexora_running():
-                self._emit_progress(25, "Cerrando NEXORA...")
+                self._emit_progress(25, "Cerrando NEXORA de forma segura...", stage_key="closing")
                 self._close_running_nexora()
 
             cmd = [str(self._installer_path), "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"]
@@ -394,18 +411,23 @@ class InstallerBridge(QObject):
                 if self._mode == "update"
                 else "Instalando NEXORA y sus componentes..."
             )
+            self._emit_progress(35, label, stage_key="installing")
             rc = self._run_payload_with_progress(cmd, start_pct=35, end_pct=90, label=label)
             if rc != 0:
                 raise RuntimeError(f"El instalador finalizó con código {rc}.")
 
-            self._emit_progress(95, "Finalizando configuración y conservando tus datos...")
+            self._emit_progress(
+                95,
+                "Finalizando configuración y conservando tus datos...",
+                stage_key="finalizing",
+            )
 
             done_msg = (
                 "¡Actualización completada! Pulsa Cerrar para reiniciar NEXORA."
                 if self._mode == "update"
                 else "¡NEXORA se ha instalado correctamente!"
             )
-            self._emit_progress(100, done_msg, busy=False, done=True)
+            self._emit_progress(100, done_msg, busy=False, done=True, stage_key="done")
         except Exception as exc:
             logger.exception("Error en NEXORA-Updater (%s)", self._mode)
             self._emit_progress(
@@ -414,6 +436,7 @@ class InstallerBridge(QObject):
                 busy=False,
                 done=False,
                 error=str(exc),
+                stage_key="error",
             )
 
     @Slot(bool, bool, bool)

@@ -4,7 +4,7 @@
 ; Registra los 3 puntos de entrada del desinstalador propio (Settings, Win+S y Panel de Control/Aplicaciones).
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.4"
+  #define MyAppVersion "1.4.5"
 #endif
 
 #define MyAppName "NEXORA"
@@ -59,7 +59,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Registry]
 ; Inicio automatico opcional con Windows (se limpia automaticamente al desinstalar)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NEXORA"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NEXORA"; ValueData: """{app}\{#MyAppExeName}"" --autostart"; Tasks: autostart; Flags: uninsdeletevalue
 ; Registrar DisplayName e IconUri para notificaciones limpias de Windows ('NEXORA')
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\NEXORA.Desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "NEXORA"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\NEXORA.Desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\_internal\nexora\resources\branding\nexora.png"; Flags: uninsdeletekey

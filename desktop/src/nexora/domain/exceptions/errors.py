@@ -40,6 +40,25 @@ class PersistenceError(NexoraError):
         super().__init__(message, code=code)
 
 
+class DatabaseVersionIncompatibleError(PersistenceError):
+    """La base de datos tiene una revision Alembic superior o desconocida para este ejecutable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        db_revisions: tuple[str, ...] = (),
+        supported_head: str = "",
+        recorded_app_version: str = "",
+        current_app_version: str = "",
+    ) -> None:
+        super().__init__(message, code="DATABASE_VERSION_INCOMPATIBLE")
+        self.db_revisions = db_revisions
+        self.supported_head = supported_head
+        self.recorded_app_version = recorded_app_version
+        self.current_app_version = current_app_version
+
+
 class SecurityError(NexoraError):
     """Error relacionado con credenciales o almacenamiento seguro."""
 

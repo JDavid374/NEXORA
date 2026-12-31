@@ -13,10 +13,15 @@ from typing import Any
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from nexora.domain.exceptions.errors import PersistenceError
+from nexora import __version__
+from nexora.domain.exceptions.errors import (
+    DatabaseVersionIncompatibleError,
+    PersistenceError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +81,9 @@ def backup_sqlite_database(db_path: Path, backup_path: Path) -> Path:
         raise PersistenceError(f"No existe base de datos para respaldar: {db_path}")
 
     backup_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_backup = backup_path.with_suffix(backup_path.suffix + ".tmp")
+    tmp_backup = backup_path.with_name(
+        f".{backup_path.name}.{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp"
+    )
 
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
@@ -93,8 +100,18 @@ def backup_sqlite_database(db_path: Path, backup_path: Path) -> Path:
         if src_conn is not None:
             src_conn.close()
 
-    verify_sqlite_integrity(tmp_backup)
-    os.replace(tmp_backup, backup_path)
+    try:
+        verify_sqlite_integrity(tmp_backup)
+        os.replace(tmp_backup, backup_path)
+    except Exception:
+        _remove_sqlite_files(tmp_backup)
+        raise
+    finally:
+        # Limpiar unicamente los sidecars pertenecientes a este archivo temporal unico (nunca archivos activos)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{tmp_backup}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
     return backup_path
 
 
@@ -227,6 +244,107 @@ def _run_fresh_install_migration(
         ) from exc
 
 
+def inspect_database_schema_state(db_path: Path) -> tuple[tuple[str, ...], str]:
+    """Inspecciona en modo estrictamente solo lectura `alembic_version` y `app_metadata.app_version`.
+
+    - Nunca modifica, crea ni bloquea en escritura la base de datos.
+    - Si `alembic_version` no existe todavia (BD historica previa a Alembic), devuelve `()`.
+    - `app_metadata.app_version` se devuelve unicamente como dato complementario de diagnostico.
+    """
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table';"
+            ).fetchall()
+        }
+        revisions: tuple[str, ...] = ()
+        if "alembic_version" in tables:
+            rev_rows = conn.execute("SELECT version_num FROM alembic_version;").fetchall()
+            revisions = tuple(
+                str(row[0]).strip()
+                for row in rev_rows
+                if row and row[0] is not None and str(row[0]).strip()
+            )
+        recorded_app_version = ""
+        if "app_metadata" in tables:
+            meta_row = conn.execute(
+                "SELECT valor FROM app_metadata WHERE clave = 'app_version' LIMIT 1;"
+            ).fetchone()
+            if meta_row and meta_row[0] is not None:
+                recorded_app_version = str(meta_row[0]).strip()
+        return revisions, recorded_app_version
+    except sqlite3.Error as exc:
+        raise PersistenceError(
+            f"No se pudo inspeccionar el esquema de la base de datos: {exc}"
+        ) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def check_database_schema_compatibility(
+    db_path: Path,
+    *,
+    migrations_dir: Path | None = None,
+    current_app_version: str | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Valida en solo lectura que la revision de la BD exista en el grafo real del ejecutable.
+
+    La decision de compatibilidad se basa estrictamente en `ScriptDirectory` (grafo real de
+    migraciones). `app_metadata.app_version` solo se utiliza como informacion complementaria
+    de diagnostico y para el mensaje mostrado al usuario.
+    """
+    cfg = build_alembic_config(db_path, migrations_dir=migrations_dir)
+    script_dir = ScriptDirectory.from_config(cfg)
+    known_revisions = {rev.revision for rev in script_dir.walk_revisions()}
+    heads = tuple(script_dir.get_heads())
+    supported_head = heads[0] if len(heads) == 1 else ", ".join(heads)
+
+    db_revisions, recorded_app_version = inspect_database_schema_state(db_path)
+    app_ver = (current_app_version or __version__).strip()
+
+    # BD antigua sin tabla/filas en alembic_version -> permitir ruta historica normal de migracion
+    if not db_revisions:
+        return db_revisions, supported_head
+
+    unknown_revisions = tuple(rev for rev in db_revisions if rev not in known_revisions)
+    if unknown_revisions:
+        rev_label = ", ".join(unknown_revisions)
+        ver_hint = (
+            f" (actualizada previamente por NEXORA v{recorded_app_version})"
+            if recorded_app_version
+            else ""
+        )
+        logger.error(
+            "Incompatibilidad de esquema de base de datos detectada en solo lectura: "
+            "db_path=%s db_revisions=%s unknown_revisions=%s supported_head=%s "
+            "recorded_app_version=%r current_app_version=%r. "
+            "Se bloquea el arranque sin modificar ni restaurar la base de datos.",
+            db_path,
+            db_revisions,
+            unknown_revisions,
+            supported_head,
+            recorded_app_version,
+            app_ver,
+        )
+        raise DatabaseVersionIncompatibleError(
+            f"Esta base de datos requiere una versión más reciente de NEXORA{ver_hint}. "
+            f"La versión actual (v{app_ver}) admite hasta la revisión de esquema "
+            f"«{supported_head}», pero la base de datos está en «{rev_label}». "
+            "Tus datos están intactos y protegidos; instala o abre la versión más reciente "
+            "de NEXORA para continuar.",
+            db_revisions=db_revisions,
+            supported_head=supported_head,
+            recorded_app_version=recorded_app_version,
+            current_app_version=app_ver,
+        )
+
+    return db_revisions, supported_head
+
+
 def run_safe_migrations(
     db_path: Path,
     backups_dir: Path,
@@ -238,8 +356,14 @@ def run_safe_migrations(
 
     - Instalacion nueva (archivo inexistente o 0 bytes): migra en archivo staging temporal,
       verifica integridad y promueve atomicamente; ante fallo limpia solo el staging.
-    - Instalacion existente (archivo con datos): toma respaldo consistente WAL via
-      `sqlite3.Connection.backup()`, aplica migracion y restaura automaticamente ante fallo.
+    - Instalacion existente (archivo con datos):
+      1) Valida compatibilidad en modo solo lectura ANTES de crear respaldos o escribir.
+         Si la BD tiene una revision desconocida/futura, lanza `DatabaseVersionIncompatibleError`
+         sin crear respaldos ni alterar ningun byte.
+      2) Si la BD ya esta exactamente en la revision objetivo, verifica integridad en solo lectura
+         y evita respaldos/escrituras redundantes.
+      3) Si hay migraciones pendientes, toma respaldo consistente WAL via `Connection.backup()`,
+         aplica migracion y restaura automaticamente solo ante fallos reales de migracion.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -253,6 +377,19 @@ def run_safe_migrations(
         )
         return None
 
+    # 1) Pre-validacion estricta de solo lectura ANTES de respaldar o escribir
+    db_revisions, supported_head = check_database_schema_compatibility(
+        db_path,
+        migrations_dir=migrations_dir,
+    )
+
+    # 2) Si la BD ya esta en la revision objetivo, solo verificar integridad (0 escrituras/backups redundantes)
+    resolved_target = supported_head if target_revision == "head" else target_revision
+    if db_revisions and db_revisions == (resolved_target,):
+        verify_sqlite_integrity(db_path)
+        return None
+
+    # 3) Migracion incremental real: respaldo consistente WAL + upgrade + rollback ante fallo real
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     pre_backup = backup_sqlite_database(
         db_path,
@@ -265,6 +402,8 @@ def run_safe_migrations(
         command.upgrade(cfg, target_revision)
         verify_sqlite_integrity(db_path)
         return pre_backup
+    except DatabaseVersionIncompatibleError:
+        raise
     except Exception as exc:
         logger.exception("Fallo en migracion Alembic; iniciando restauracion automatica.")
         restore_sqlite_backup(pre_backup, db_path)

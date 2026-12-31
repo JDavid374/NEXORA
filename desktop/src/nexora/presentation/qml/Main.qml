@@ -21,7 +21,7 @@ Window {
     width: appShell.windowWidth
     height: appShell.windowHeight
     color: Theme.background
-    visible: true
+    visible: appShell.initialWindowVisible
 
     property bool _geometryReady: false
     property bool _centeredOnce: false
@@ -458,63 +458,240 @@ Window {
             Rectangle {
                 visible: settingsVm.latestReleaseNotes.length > 0
                 Layout.fillWidth: true
-                implicitHeight: Math.min(200, notesTxt.implicitHeight + 22)
+                implicitHeight: Math.min(230, notesTxt.implicitHeight + 52)
                 radius: Theme.radiusSm
                 color: Theme.surfaceSecondary
                 border.width: 1
                 border.color: Theme.border
                 clip: true
 
-                Flickable {
-                    id: notesFlickable
-                    objectName: "releaseNotesFlickable"
+                ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 10
-                    clip: true
-                    contentWidth: width
-                    contentHeight: notesTxt.implicitHeight
-                    boundsBehavior: Flickable.StopAtBounds
-                    flickableDirection: Flickable.VerticalFlick
-                    ScrollBar.vertical: ScrollBar {
-                        id: notesVBar
-                        policy: ScrollBar.AsNeeded
-                        interactive: true
+                    spacing: 0
+
+                    // Indicador superior de progreso de lectura (v1.4.5)
+                    Rectangle {
+                        objectName: "releaseNotesProgressTrack"
+                        Layout.fillWidth: true
+                        height: 3
+                        color: Theme.border
+
+                        Rectangle {
+                            objectName: "releaseNotesProgressBar"
+                            height: parent.height
+                            width: parent.width * (notesFlickable.readingProgressPercent / 100.0)
+                            color: Theme.primary
+
+                            Behavior on width {
+                                NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+                            }
+                        }
                     }
 
-                    readonly property real wheelStepPx: 36
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
 
-                    function scrollByWheelDelta(angleDeltaY, pixelDeltaY) {
-                        var maxY = Math.max(0, contentHeight - height)
-                        if (maxY <= 0) return
-                        var deltaPx = 0
-                        if (pixelDeltaY !== undefined && pixelDeltaY !== 0) {
-                            deltaPx = -pixelDeltaY * 0.5
-                        } else if (angleDeltaY !== 0) {
-                            deltaPx = -(angleDeltaY / 120.0) * wheelStepPx
+                        Flickable {
+                            id: notesFlickable
+                            objectName: "releaseNotesFlickable"
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            clip: true
+                            contentWidth: width
+                            contentHeight: notesTxt.implicitHeight
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.VerticalFlick
+                            ScrollBar.vertical: ScrollBar {
+                                id: notesVBar
+                                policy: ScrollBar.AsNeeded
+                                interactive: true
+                            }
+
+                            readonly property real wheelStepPx: 36
+                            readonly property real maxContentY: Math.max(0, contentHeight - height)
+                            readonly property int readingProgressPercent: maxContentY <= 0
+                                                                          ? 100
+                                                                          : Math.max(0, Math.min(100, Math.round((contentY / maxContentY) * 100)))
+                            readonly property bool canScrollBackToTop: contentY > 24
+
+                            NumberAnimation {
+                                id: notesBackToTopAnim
+                                target: notesFlickable
+                                property: "contentY"
+                                to: 0
+                                duration: 220
+                                easing.type: Easing.OutCubic
+                            }
+
+                            function scrollToTop(immediate) {
+                                if (immediate === true || (themeController && themeController.reducedMotion)) {
+                                    notesBackToTopAnim.stop()
+                                    contentY = 0
+                                    return
+                                }
+                                notesBackToTopAnim.restart()
+                            }
+
+                            function scrollByWheelDelta(angleDeltaY, pixelDeltaY) {
+                                if (notesBackToTopAnim.running)
+                                    notesBackToTopAnim.stop()
+                                var maxY = maxContentY
+                                if (maxY <= 0) return
+                                var deltaPx = 0
+                                if (pixelDeltaY !== undefined && pixelDeltaY !== 0) {
+                                    deltaPx = -pixelDeltaY * 0.5
+                                } else if (angleDeltaY !== 0) {
+                                    deltaPx = -(angleDeltaY / 120.0) * wheelStepPx
+                                }
+                                if (deltaPx === 0) return
+                                contentY = Math.max(0, Math.min(maxY, contentY + deltaPx))
+                            }
+
+                            WheelHandler {
+                                id: notesWheelHandler
+                                objectName: "releaseNotesWheelHandler"
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    notesFlickable.scrollByWheelDelta(event.angleDelta.y, event.pixelDelta.y)
+                                    event.accepted = true
+                                }
+                            }
+
+                            Text {
+                                id: notesTxt
+                                objectName: "releaseNotesText"
+                                width: Math.max(0, notesFlickable.width - (notesVBar.visible ? notesVBar.width + 4 : 0))
+                                text: settingsVm.latestReleaseNotes
+                                textFormat: Text.MarkdownText
+                                font.family: Theme.fontBody
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                wrapMode: Text.Wrap
+                            }
                         }
-                        if (deltaPx === 0) return
-                        contentY = Math.max(0, Math.min(maxY, contentY + deltaPx))
                     }
 
-                    WheelHandler {
-                        id: notesWheelHandler
-                        objectName: "releaseNotesWheelHandler"
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        onWheel: function(event) {
-                            notesFlickable.scrollByWheelDelta(event.angleDelta.y, event.pixelDelta.y)
-                            event.accepted = true
+                    // Pie con progreso porcentual de lectura y boton para regresar al inicio
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 28
+                        color: Theme.surfaceElevated
+
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            height: 1
+                            color: Theme.border
                         }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+
+                            Text {
+                                objectName: "releaseNotesProgressText"
+                                text: notesFlickable.maxContentY > 0
+                                      ? ("Lectura: " + notesFlickable.readingProgressPercent + "%")
+                                      : "Lectura completa (100%)"
+                                font.family: Theme.fontBody
+                                font.pixelSize: 11
+                                color: Theme.textSecondary
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            NexoraButton {
+                                objectName: "releaseNotesBackToTopButton"
+                                visible: notesFlickable.canScrollBackToTop
+                                text: "↑ Volver al inicio"
+                                variant: "ghost"
+                                implicitHeight: 22
+                                onClicked: notesFlickable.scrollToTop(false)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Panel visual de etapas del actualizador (descarga -> SHA-256 -> instalador / error)
+            Rectangle {
+                objectName: "updateStagePanel"
+                visible: settingsVm.updateStage !== "idle"
+                Layout.fillWidth: true
+                implicitHeight: stageCol.implicitHeight + 18
+                radius: Theme.radiusSm
+                color: settingsVm.updateStage === "error"
+                       ? Qt.rgba(0.86, 0.15, 0.15, 0.10)
+                       : Theme.surfaceSecondary
+                border.width: 1
+                border.color: settingsVm.updateStage === "error" ? Theme.error : Theme.border
+
+                ColumnLayout {
+                    id: stageCol
+                    anchors.fill: parent
+                    anchors.margins: 9
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { key: "downloading", label: "1. Descarga", order: 0 },
+                                { key: "verifying", label: "2. Integridad SHA-256", order: 1 },
+                                { key: "preparing", label: "3. Instalador", order: 2 }
+                            ]
+                            delegate: RowLayout {
+                                required property var modelData
+                                readonly property int curOrder: settingsVm.updateStage === "downloading" ? 0
+                                                                : (settingsVm.updateStage === "verifying" ? 1
+                                                                   : (settingsVm.updateStage === "preparing" ? 2 : -1))
+                                readonly property bool isDone: curOrder > modelData.order
+                                readonly property bool isActive: curOrder === modelData.order
+                                readonly property bool isErr: settingsVm.updateStage === "error"
+                                spacing: 4
+
+                                Rectangle {
+                                    width: 14
+                                    height: 14
+                                    radius: 7
+                                    color: isErr ? Theme.error
+                                           : (isDone ? "#16A34A" : (isActive ? Theme.primary : Theme.border))
+                                    Behavior on color { ColorAnimation { duration: 180 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: isDone ? "✓" : (modelData.order + 1)
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: "#FFFFFF"
+                                    }
+                                }
+                                Text {
+                                    text: modelData.label
+                                    font.family: Theme.fontBody
+                                    font.pixelSize: 10
+                                    font.weight: isActive ? Font.DemiBold : Font.Normal
+                                    color: isErr ? Theme.error
+                                           : (isActive || isDone ? Theme.textPrimary : Theme.textSecondary)
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
                     }
 
                     Text {
-                        id: notesTxt
-                        objectName: "releaseNotesText"
-                        width: Math.max(0, notesFlickable.width - (notesVBar.visible ? notesVBar.width + 4 : 0))
-                        text: settingsVm.latestReleaseNotes
-                        textFormat: Text.MarkdownText
+                        objectName: "updateStageStatusText"
+                        Layout.fillWidth: true
+                        text: settingsVm.updateStageLabel
                         font.family: Theme.fontBody
-                        font.pixelSize: 12
-                        color: Theme.textPrimary
+                        font.pixelSize: 11
+                        color: settingsVm.updateStage === "error" ? Theme.error : Theme.textSecondary
                         wrapMode: Text.Wrap
                     }
                 }
@@ -523,7 +700,7 @@ Window {
             ProgressBar {
                 objectName: "updateProgressBar"
                 visible: settingsVm.updateBusy
-                indeterminate: settingsVm.preparingInstaller
+                indeterminate: settingsVm.preparingInstaller || settingsVm.updateStage === "verifying"
                 Layout.fillWidth: true
                 from: 0
                 to: 100

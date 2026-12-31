@@ -12,40 +12,66 @@ logger = logging.getLogger(__name__)
 
 _RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _VALUE_NAME = "NEXORA"
+AUTOSTART_CLI_FLAG = "--autostart"
 
 
-def resolve_autostart_command(executable_path: Path | None = None) -> str:
+def resolve_autostart_command(
+    executable_path: Path | None = None,
+    *,
+    silent_autostart: bool = True,
+) -> str:
     """Construye el comando seguro para registrar NEXORA al iniciar sesion en Windows."""
+    suffix = f" {AUTOSTART_CLI_FLAG}" if silent_autostart else ""
     if executable_path is not None:
-        return f'"{executable_path}"'
+        return f'"{executable_path}"{suffix}'
     if getattr(sys, "frozen", False):
-        return f'"{Path(sys.executable).resolve()}"'
+        return f'"{Path(sys.executable).resolve()}"{suffix}'
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         installed_exe = Path(local_app) / "Programs" / "NEXORA" / "NEXORA.exe"
         if installed_exe.is_file():
-            return f'"{installed_exe}"'
+            return f'"{installed_exe}"{suffix}'
     py_exe = Path(sys.executable).resolve()
     pyw = py_exe.with_name("pythonw.exe")
     runner = pyw if pyw.is_file() else py_exe
-    return f'"{runner}" -m nexora.main'
+    return f'"{runner}" -m nexora.main{suffix}'
 
 
-def is_windows_autostart_enabled() -> bool:
-    """Consulta si NEXORA esta registrado en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."""
+def get_windows_autostart_command() -> str:
+    """Devuelve el valor actual registrado en HKCU\\...\\Run para NEXORA (o cadena vacia)."""
     if sys.platform != "win32":
-        return False
+        return ""
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_SUBKEY, 0, winreg.KEY_READ) as key:
             val, _kind = winreg.QueryValueEx(key, _VALUE_NAME)
-            return bool(str(val or "").strip())
+            return str(val or "").strip()
     except FileNotFoundError:
-        return False
+        return ""
     except OSError:
         logger.debug("No se pudo leer clave de inicio automatico de Windows", exc_info=True)
-        return False
+        return ""
+
+
+def is_windows_autostart_enabled() -> bool:
+    """Consulta si NEXORA esta registrado en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."""
+    return bool(get_windows_autostart_command())
+
+
+def sync_windows_autostart_entry(
+    enabled: bool,
+    *,
+    executable_path: Path | None = None,
+) -> bool:
+    """Sincroniza la clave HKCU\\...\\Run para apuntar al ejecutable vigente con `--autostart`."""
+    if not enabled:
+        return set_windows_autostart(False)
+    expected = resolve_autostart_command(executable_path, silent_autostart=True)
+    current = get_windows_autostart_command()
+    if current == expected:
+        return True
+    return set_windows_autostart(True, executable_path=executable_path)
 
 
 def set_windows_autostart(enabled: bool, *, executable_path: Path | None = None) -> bool:

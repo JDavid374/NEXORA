@@ -18,9 +18,10 @@ import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from nexora import __app_name__, __version__
+from nexora.domain.exceptions.errors import DatabaseVersionIncompatibleError
 from nexora.infrastructure.configuration.paths import resolve_app_paths
 
 if TYPE_CHECKING:
@@ -58,6 +59,15 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> tuple[argparse.Namespac
             "al entorno temporal para probar sobre datos existentes sin alterarlos."
         ),
     )
+    parser.add_argument(
+        "--autostart",
+        action="store_true",
+        dest="autostart",
+        help=(
+            "Inicio automatico silencioso al iniciar sesion en Windows: omite el splash "
+            "y permanece disponible en segundo plano desde la bandeja del sistema."
+        ),
+    )
     args, qt_extra = parser.parse_known_args(raw_argv[1:])
     if args.dev_copy_data and not args.dev_ephemeral:
         parser.error("--dev-copy-data requiere activar --dev-ephemeral (o --dev-sandbox).")
@@ -74,6 +84,12 @@ def _pump_splash(
         splash.setProperty("statusText", status)  # type: ignore[attr-defined]
         splash.setProperty("progressValue", progress)  # type: ignore[attr-defined]
     app.processEvents()
+
+
+def _show_startup_error_dialog(title: str, message: str) -> None:
+    """Presenta un aviso grafico claro ante un fallo fatal de arranque (sin traceback crudo)."""
+    with contextlib.suppress(Exception):
+        QMessageBox.warning(None, title, message)
 
 
 WINDOWS_APP_USER_MODEL_ID = "NEXORA.Desktop"
@@ -258,11 +274,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if container is not None:
             container.shutdown()
 
+    is_autostart = bool(cli_args.autostart)
     try:
-        # Mostrar Splash Screen de inmediato (~300 ms) antes de importar bootstrap/SQLAlchemy/Alembic
+        # Mostrar Splash Screen solo en inicio manual (en --autostart arranca silencioso sin splash)
         t_start = time.monotonic()
         splash_qml = paths.qml_dir / "components" / "NexoraSplash.qml"
-        if splash_qml.exists():
+        if not is_autostart and splash_qml.exists():
             comp = QQmlComponent(qml_engine, QUrl.fromLocalFile(str(splash_qml)))
             splash_obj = comp.create()
             if splash_obj is not None:
@@ -288,17 +305,50 @@ def main(argv: Sequence[str] | None = None) -> int:
             wire_qml_engine,
         )
         from nexora.infrastructure.logging.logger_config import close_logging_handlers
+        from nexora.infrastructure.system.windows_autostart import sync_windows_autostart_entry
 
         teardown_qml_fn = teardown_qml_engine
 
         _pump_splash(app, splash_obj, "Cargando tipografías...", 28)
         load_embedded_fonts(paths.fonts_dir, strict=True)
 
-        container = build_app_container(
-            ephemeral=bool(cli_args.dev_ephemeral),
-            ephemeral_copy_existing=bool(cli_args.dev_copy_data),
-            on_progress=lambda msg, pct: _pump_splash(app, splash_obj, msg, pct),
-        )
+        try:
+            container = build_app_container(
+                ephemeral=bool(cli_args.dev_ephemeral),
+                ephemeral_copy_existing=bool(cli_args.dev_copy_data),
+                on_progress=lambda msg, pct: _pump_splash(app, splash_obj, msg, pct),
+            )
+        except DatabaseVersionIncompatibleError as exc:
+            logger.error(
+                "Arranque detenido por incompatibilidad de esquema SQLite "
+                "(db_revisions=%s, supported_head=%s, recorded_app_version=%r, current=%r).",
+                exc.db_revisions,
+                exc.supported_head,
+                exc.recorded_app_version,
+                exc.current_app_version,
+            )
+            if splash_obj is not None and isinstance(splash_obj, QWindow) and shiboken6.isValid(splash_obj):
+                splash_obj.close()
+            _show_startup_error_dialog(
+                "Se requiere una versión más reciente de NEXORA",
+                exc.message,
+            )
+            return 2
+        except Exception as exc:
+            logger.exception("Error critico durante el arranque de NEXORA (autostart=%s).", is_autostart)
+            if splash_obj is not None and isinstance(splash_obj, QWindow) and shiboken6.isValid(splash_obj):
+                splash_obj.close()
+            if is_autostart:
+                _show_startup_error_dialog(
+                    "Error al iniciar NEXORA",
+                    f"No se pudo iniciar NEXORA en segundo plano.\n\nDetalle: {exc}",
+                )
+                return 1
+            raise
+
+        if not cli_args.dev_ephemeral and container.config.notifications.start_with_windows:
+            # Migrar entradas heredadas en HKCU\...\Run hacia el comando vigente con --autostart
+            sync_windows_autostart_entry(True)
 
         if container.ephemeral_root is not None:
             ephemeral_dir = container.ephemeral_root
@@ -308,6 +358,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 shutil.rmtree(ephemeral_dir, ignore_errors=True)
 
             atexit.register(_cleanup_ephemeral_atexit)
+
+        if is_autostart:
+            # Evitar cualquier parpadeo visual de Main.qml al arrancar automaticamente con Windows
+            container.shell_vm.set_initial_window_visible(False)
 
         _pump_splash(app, splash_obj, "Cargando interfaz principal...", 88)
         try:
@@ -320,11 +374,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             logger.error("No se pudo cargar Main.qml (rootObjects vacio).")
             return 1
 
-        _pump_splash(app, splash_obj, "Listo", 100)
-        # Minimo suave de 450 ms para evitar parpadeo brusco si el arranque fue instantaneo
-        while (time.monotonic() - t_start) < 0.45:
-            app.processEvents()
-            time.sleep(0.015)
+        if not is_autostart:
+            _pump_splash(app, splash_obj, "Listo", 100)
+            # Minimo suave de 450 ms para evitar parpadeo brusco si el arranque fue instantaneo
+            while (time.monotonic() - t_start) < 0.45:
+                app.processEvents()
+                time.sleep(0.015)
 
         # A) Comprobacion OBLIGATORIA al iniciar (en cada arranque no-efimero, independiente de
         #    `auto_check_enabled`, `last_check_utc` y `check_interval_days`, con timeout corto 2.5s
@@ -351,27 +406,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 splash_obj.deleteLater()
             splash_obj = None
 
-        root_window = qml_engine.rootObjects()[0]
-        window_was_maximized = bool(container.config.window.maximized)
-        if isinstance(root_window, QWindow):
-            if not app_icon.isNull():
-                root_window.setIcon(app_icon)
-            apply_saved_window_geometry(
-                root_window,
-                container.config.window,
-                maximized=window_was_maximized,
-            )
-
-        if startup_update_res is not None:
-            from PySide6.QtCore import QTimer
-
-            _pending_update_res = startup_update_res
-            _settings_vm_ref = container.settings_vm
-            QTimer.singleShot(
-                350,
-                lambda: _settings_vm_ref.apply_startup_update_result(_pending_update_res),
-            )
-
         from nexora.presentation.tray_controller import SystemTrayController
 
         tray_controller = SystemTrayController(
@@ -381,6 +415,58 @@ def main(argv: Sequence[str] | None = None) -> int:
             parent=app,
         )
         container.shell_vm.set_tray_available(tray_controller.is_available)
+
+        root_window = qml_engine.rootObjects()[0]
+        window_was_maximized = bool(container.config.window.maximized)
+        start_in_background = is_autostart and tray_controller.is_available
+        if is_autostart and not tray_controller.is_available:
+            logger.warning(
+                "Inicio automatico silencioso solicitado (--autostart), pero la bandeja del sistema "
+                "no esta disponible; se mostrara la ventana principal como respaldo de acceso."
+            )
+            container.shell_vm.set_initial_window_visible(True)
+
+        if isinstance(root_window, QWindow):
+            if not app_icon.isNull():
+                root_window.setIcon(app_icon)
+            if start_in_background:
+                root_window.hide()
+                logger.info(
+                    "NEXORA iniciado silenciosamente en segundo plano (--autostart); disponible en bandeja."
+                )
+            else:
+                apply_saved_window_geometry(
+                    root_window,
+                    container.config.window,
+                    maximized=window_was_maximized,
+                )
+
+        if startup_update_res is not None:
+            from PySide6.QtCore import QTimer
+
+            _pending_update_res = startup_update_res
+            _settings_vm_ref = container.settings_vm
+            if start_in_background:
+                _tray_ref = tray_controller
+
+                def _apply_bg_update() -> None:
+                    _settings_vm_ref.apply_startup_update_result(
+                        _pending_update_res,
+                        open_dialog=False,
+                    )
+                    if _pending_update_res.update_available and _pending_update_res.latest_release is not None:
+                        _tray_ref.show_desktop_notification(
+                            f"Nueva versión de NEXORA disponible (v{_pending_update_res.latest_release.version})",
+                            "Abre NEXORA desde la bandeja del sistema para revisar las novedades y actualizar.",
+                        )
+
+                QTimer.singleShot(350, _apply_bg_update)
+            else:
+                QTimer.singleShot(
+                    350,
+                    lambda: _settings_vm_ref.apply_startup_update_result(_pending_update_res),
+                )
+
         if tray_controller.is_available:
             app.setQuitOnLastWindowClosed(False)
             active_container = container
